@@ -40,21 +40,19 @@ def get_client():
 
 
 client = get_client()
-
-# 本地记忆
 cookie_manager = stx.CookieManager()
 
 # 状态初始化
-for key in ["sentences", "idx", "audio_bytes", "word_audio_bytes", "autoplay", "word_info",
-            "current_word", "us_phonetic", "uk_phonetic", "is_locked", "vocab", "sync_code", "raw_text", "current_lang_name", "word_source"]:
+for key in ["sentences", "idx", "audio_bytes", "word_audio_us", "word_audio_uk", "word_example_audios",
+            "autoplay", "word_info", "word_examples", "current_word", "us_phonetic", "uk_phonetic",
+            "is_locked", "vocab", "sync_code", "raw_text", "current_lang_name", "word_source"]:
     if key not in st.session_state:
         if key == "sentences": st.session_state[key] = []
         elif key == "idx": st.session_state[key] = 0
         elif key in ["autoplay", "is_locked"]: st.session_state[key] = False
-        elif key == "vocab": st.session_state[key] = []
-        elif key in ["audio_bytes", "word_audio_bytes"]: st.session_state[key] = b""
+        elif key in ["vocab", "word_examples", "word_example_audios"]: st.session_state[key] = []
+        elif key in ["audio_bytes", "word_audio_us", "word_audio_uk"]: st.session_state[key] = b""
         else: st.session_state[key] = ""
-
 
 # 读取本地生词本
 if not st.session_state.vocab and cookie_manager.get(cookie="my_vocab"):
@@ -65,9 +63,12 @@ if not st.session_state.vocab and cookie_manager.get(cookie="my_vocab"):
 
 
 # ================= 2. 核心工具函数 =================
-def make_audio(text, lang="en"):
+def make_audio(text, lang="en", tld=None):
     try:
-        tts = gTTS(text=text, lang=lang)
+        options = {"text": text, "lang": lang}
+        if tld:
+            options["tld"] = tld
+        tts = gTTS(**options)
         buf = io.BytesIO()
         tts.write_to_fp(buf)
         return buf.getvalue()
@@ -80,22 +81,132 @@ def split_sentences(text):
     return [p.strip() for p in parts if p.strip()]
 
 
-def get_phonetics(word):
-    res_data = {"us_text": "", "uk_text": "", "audio": ""}
+def download_audio(url):
+    if not url:
+        return b""
     try:
-        res = requests.get(f"https://api.dictionaryapi.dev/api/v2/entries/en/{word}", timeout=3)
-        if res.status_code == 200:
-            phonetics = res.json()[0].get('phonetics', [])
-            for p in phonetics:
-                a, t = p.get('audio', ''), p.get('text', '')
-                if '-us.mp3' in a: res_data["us_text"], res_data["audio"] = t, res_data["audio"] or a
-                elif '-uk.mp3' in a: res_data["uk_text"], res_data["audio"] = t, res_data["audio"] or a
-            if not res_data["audio"] and phonetics:
-                res_data["audio"] = phonetics[0].get('audio', '')
-                res_data["us_text"] = phonetics[0].get('text', '')
-    except Exception:
+        response = requests.get(url, timeout=8)
+        response.raise_for_status()
+        return response.content
+    except requests.RequestException:
+        return b""
+
+
+def get_phonetics(word):
+    """分别获取美音、英音音标和发音；接口缺少某一项时由 TTS 兜底。"""
+    result = {"us_text": "", "uk_text": "", "us_audio": "", "uk_audio": "", "fallback_audio": ""}
+    try:
+        response = requests.get(f"https://api.dictionaryapi.dev/api/v2/entries/en/{word}", timeout=5)
+        if response.status_code == 200:
+            entries = response.json()
+            for entry in entries:
+                for phonetic in entry.get("phonetics", []):
+                    audio_url = phonetic.get("audio", "") or ""
+                    text = phonetic.get("text", "") or ""
+                    normalized_url = audio_url.lower()
+                    if "-us." in normalized_url or "-us.mp3" in normalized_url:
+                        result["us_audio"] = result["us_audio"] or audio_url
+                        result["us_text"] = result["us_text"] or text
+                    elif "-uk." in normalized_url or "-uk.mp3" in normalized_url:
+                        result["uk_audio"] = result["uk_audio"] or audio_url
+                        result["uk_text"] = result["uk_text"] or text
+                    elif audio_url:
+                        result["fallback_audio"] = result["fallback_audio"] or audio_url
+                    if text and not result["us_text"] and not result["uk_text"]:
+                        result["us_text"] = text
+    except (requests.RequestException, ValueError, TypeError, KeyError):
         pass
-    return res_data
+    return result
+
+
+def set_word_pronunciations(word, lang_code="en"):
+    """缓存当前单词的美音、英音音频。"""
+    st.session_state.word_audio_us = b""
+    st.session_state.word_audio_uk = b""
+    st.session_state.us_phonetic = ""
+    st.session_state.uk_phonetic = ""
+    if lang_code == "en":
+        phonetics = get_phonetics(word)
+        st.session_state.us_phonetic = phonetics["us_text"]
+        st.session_state.uk_phonetic = phonetics["uk_text"]
+        st.session_state.word_audio_us = download_audio(phonetics["us_audio"])
+        st.session_state.word_audio_uk = download_audio(phonetics["uk_audio"])
+        if not st.session_state.word_audio_us and phonetics["fallback_audio"]:
+            st.session_state.word_audio_us = download_audio(phonetics["fallback_audio"])
+        if not st.session_state.word_audio_uk and phonetics["fallback_audio"]:
+            st.session_state.word_audio_uk = download_audio(phonetics["fallback_audio"])
+        if not st.session_state.word_audio_us:
+            st.session_state.word_audio_us = make_audio(word, "en", tld="com")
+        if not st.session_state.word_audio_uk:
+            st.session_state.word_audio_uk = make_audio(word, "en", tld="co.uk")
+    else:
+        st.session_state.word_audio_us = make_audio(word, lang_code)
+        st.session_state.word_audio_uk = st.session_state.word_audio_us
+
+
+def parse_word_details(raw_text):
+    """解析模型返回的 JSON 详情，并兼容模型未按 JSON 格式输出的情况。"""
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw_text or "").strip(), flags=re.IGNORECASE)
+    try:
+        data = json.loads(cleaned)
+        if not isinstance(data, dict):
+            raise ValueError("details must be an object")
+        details = []
+        if data.get("definition"):
+            details.append(f"释义：{data['definition']}")
+        if data.get("forms"):
+            details.append(f"常见变形：{data['forms']}")
+        # 仅在确实是医学/学术术语且模型提供词根时显示，不对普通词特别说明。
+        if data.get("medical_root"):
+            details.append(f"词根：{data['medical_root']}")
+        examples = data.get("examples", [])
+        if not isinstance(examples, list):
+            examples = []
+        examples = [item for item in examples if isinstance(item, dict) and item.get("en")]
+        return "\n\n".join(details) or "暂无释义。", examples[:3]
+    except (ValueError, TypeError, json.JSONDecodeError):
+        return raw_text, []
+
+
+def lookup_word_details(word, lang_name="English", context=None):
+    if not client:
+        st.session_state.word_info = "请配置 API_KEY"
+        st.session_state.word_examples = []
+        st.session_state.word_example_audios = []
+        return
+    context_text = f'结合句子“{context}”解释单词在文中的意思。' if context else ""
+    prompt = f"""请为外语学习者解析单词 {word!r}（语言：{lang_name}）。{context_text}
+仅返回合法 JSON，不要使用 Markdown 代码块，字段如下：
+{{"definition":"简洁中文释义","forms":"常见词形变化；没有则留空","medical_root":"仅当该词确实是医学/学术术语时写词根拆解，否则留空","examples":[{{"en":"常用例句（使用查询语言）","zh":"中文翻译"}},{{"en":"另一条自然常用例句","zh":"中文翻译"}}]}}
+例句需自然、简短、适合日常学习；不要在普通词的释义中讨论医学词根。"""
+    with st.spinner("解析单词和例句中..."):
+        text, error = chat(prompt, temperature=0.1, max_tokens=1200)
+    if not text:
+        st.session_state.word_info = f"解析失败：{error}"
+        st.session_state.word_examples = []
+        st.session_state.word_example_audios = []
+        return
+    info, examples = parse_word_details(text)
+    st.session_state.word_info = info
+    st.session_state.word_examples = examples
+    audio_lang = {"English": "en", "Japanese": "ja", "French": "fr"}.get(lang_name, "en")
+    tld = "co.uk" if audio_lang == "en" else None
+    st.session_state.word_example_audios = [make_audio(item["en"], audio_lang, tld=tld) for item in examples]
+
+
+def render_word_details(key_prefix):
+    if st.session_state.word_info:
+        st.info(st.session_state.word_info)
+    if st.session_state.word_examples:
+        st.markdown("**常用例句（英式发音）**")
+        for index, example in enumerate(st.session_state.word_examples):
+            st.markdown(f"{index + 1}. {example['en']}\n\n　{example.get('zh', '')}")
+            audio = st.session_state.word_example_audios[index] if index < len(st.session_state.word_example_audios) else b""
+            if audio:
+                st.audio(audio, format="audio/mp3")
+    if st.session_state.word_info and st.button("⭐ 收藏入生词本", key=f"save_{key_prefix}"):
+        add_to_vocab(st.session_state.current_word, st.session_state.word_info)
+        st.toast("已加入生词本！")
 
 
 # ---- 模型可用性校验 ----
@@ -143,18 +254,11 @@ def chat(prompt, temperature=0.1, max_tokens=3000, model=None):
     if not client:
         return None, "未配置 API_KEY，请在 .streamlit/secrets.toml 里填写。"
     use_model = model or st.session_state.get("active_model") or MODEL_NAME
-    payload = {
-        "model": use_model,
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-    }
-    resp = None
+    payload = {"model": use_model, "messages": [{"role": "user", "content": prompt}], "temperature": temperature, "max_tokens": max_tokens}
     try:
         resp = client.chat.completions.create(**payload, extra_body={"reasoning_effort": "low"})
     except Exception as e:
         low = str(e).lower()
-        # 某些模型不接受 reasoning_effort，去掉参数重试一次
         if any(k in low for k in ("reasoning", "extra", "unknown field", "invalid_request", "400")):
             try:
                 resp = client.chat.completions.create(**payload)
@@ -162,7 +266,6 @@ def chat(prompt, temperature=0.1, max_tokens=3000, model=None):
                 return None, explain_error(e2)
         else:
             return None, explain_error(e)
-
     try:
         choice = resp.choices[0]
         text = (choice.message.content or "").strip()
@@ -177,13 +280,9 @@ def chat(prompt, temperature=0.1, max_tokens=3000, model=None):
 
 # ---- 云端同步 ----
 def progress_payload():
-    return {
-        "vocab": st.session_state.vocab,
-        "raw_text": st.session_state.raw_text,
-        "sentences": st.session_state.sentences,
-        "idx": st.session_state.idx,
-        "current_lang_name": st.session_state.current_lang_name,
-    }
+    return {"vocab": st.session_state.vocab, "raw_text": st.session_state.raw_text,
+            "sentences": st.session_state.sentences, "idx": st.session_state.idx,
+            "current_lang_name": st.session_state.current_lang_name}
 
 
 def create_cloud_blob(data):
@@ -194,7 +293,6 @@ def create_cloud_blob(data):
     match = re.search(r"/api/jsonBlob/([^/?#]+)", location)
     if match:
         return match.group(1)
-    # 兼容 API 把 blob ID 放在响应 JSON 中的情况
     try:
         body = response.json()
         blob_id = body.get("id") or body.get("blobId")
@@ -206,14 +304,12 @@ def create_cloud_blob(data):
 
 
 def save_to_cloud(sync_code, data):
-    """将数据写入同步码对应的 JSONBlob，返回 (成功, 错误信息)。"""
     if not sync_code:
         return False, "请先生成同步码。"
     if not re.fullmatch(r"[A-Za-z0-9_-]+", sync_code):
         return False, "同步码格式无效。"
-    blob_url = f"https://jsonblob.com/api/jsonBlob/{sync_code}"
     try:
-        response = requests.put(blob_url, json=data, timeout=15)
+        response = requests.put(f"https://jsonblob.com/api/jsonBlob/{sync_code}", json=data, timeout=15)
         response.raise_for_status()
         return True, ""
     except requests.RequestException as e:
@@ -223,9 +319,8 @@ def save_to_cloud(sync_code, data):
 def load_from_cloud(sync_code):
     if not sync_code or not re.fullmatch(r"[A-Za-z0-9_-]+", sync_code):
         return None
-    blob_url = f"https://jsonblob.com/api/jsonBlob/{sync_code}"
     try:
-        response = requests.get(blob_url, timeout=15)
+        response = requests.get(f"https://jsonblob.com/api/jsonBlob/{sync_code}", timeout=15)
         if response.status_code == 200:
             return response.json()
     except (requests.RequestException, ValueError):
@@ -257,7 +352,6 @@ with st.sidebar:
     if model_note:
         st.warning(model_note)
 
-    # 同步功能折叠，不跨设备不用管
     with st.expander("☁️ 跨设备同步 (可选)"):
         if not st.session_state.sync_code:
             if st.button("生成专属同步码"):
@@ -277,10 +371,7 @@ with st.sidebar:
             with col_sync1:
                 if st.button("⬆️ 上传", use_container_width=True):
                     ok, error = save_to_cloud(st.session_state.sync_code, progress_payload())
-                    if ok:
-                        st.success("已上传！")
-                    else:
-                        st.error(f"上传失败：{error}")
+                    st.success("已上传！") if ok else st.error(f"上传失败：{error}")
             with col_sync2:
                 if st.button("⬇️ 下载", use_container_width=True):
                     cloud_data = load_from_cloud(st.session_state.sync_code)
@@ -292,8 +383,8 @@ with st.sidebar:
                         max_idx = max(0, len(st.session_state.sentences) - 1)
                         st.session_state.idx = max(0, min(int(cloud_data.get("idx", 0)), max_idx))
                         if st.session_state.sentences:
-                            lang_code = {"英语 (English)": "en", "日语 (日本語)": "ja", "法语 (Français)": "fr"}.get(st.session_state.current_lang_name, "en")
-                            st.session_state.audio_bytes = make_audio(st.session_state.sentences[st.session_state.idx], lang=lang_code)
+                            language_code = {"英语 (English)": "en", "日语 (日本語)": "ja", "法语 (Français)": "fr"}.get(st.session_state.current_lang_name, "en")
+                            st.session_state.audio_bytes = make_audio(st.session_state.sentences[st.session_state.idx], lang=language_code)
                         st.success("存档已恢复！")
                         st.rerun()
                     else:
@@ -302,10 +393,13 @@ with st.sidebar:
     st.divider()
     st.header("📖 我的生词本")
 
-    # 用表单提交，避免每输入一个字都重复请求词典和模型
+    # 搜索框右侧的放大镜按钮提交；回车也可直接搜索。
     with st.form("manual_word_search", clear_on_submit=False):
-        search_word = st.text_input("🔍 手动搜索单词")
-        search_submitted = st.form_submit_button("搜索单词", use_container_width=True)
+        search_col, button_col = st.columns([6, 1])
+        with search_col:
+            search_word = st.text_input("手动搜索单词", label_visibility="collapsed", placeholder="输入单词搜索…")
+        with button_col:
+            search_submitted = st.form_submit_button("🔍", help="搜索单词", use_container_width=True)
 
     if search_submitted and search_word.strip():
         word = re.sub(r"[^\w'-]", "", search_word.strip()).lower()
@@ -313,40 +407,24 @@ with st.sidebar:
             st.session_state.current_word = word
             st.session_state.word_source = "search"
             st.session_state.word_info = "查询中..."
-            ph = get_phonetics(word)
-            st.session_state.us_phonetic, st.session_state.uk_phonetic = ph["us_text"], ph["uk_text"]
-            if ph["audio"]:
-                try:
-                    audio_response = requests.get(ph["audio"], timeout=8)
-                    audio_response.raise_for_status()
-                    st.session_state.word_audio_bytes = audio_response.content
-                except requests.RequestException:
-                    st.session_state.word_audio_bytes = make_audio(word)
-            else:
-                st.session_state.word_audio_bytes = make_audio(word)
-
-            if client:
-                with st.spinner("解析中..."):
-                    prompt = f"请针对单词 '{word}' 给出极简解析（不写音标）：1. 原形 2. 释义 3. 变形 4. 词根(若是医学词)"
-                    text, err = chat(prompt, temperature=0.1)
-                    st.session_state.word_info = text if text else f"API错误：{err}"
-            else:
-                st.session_state.word_info = "请配置 API_KEY"
+            st.session_state.word_examples = []
+            set_word_pronunciations(word, "en")
+            lookup_word_details(word)
 
     # 搜索结果直接在侧边栏展示，不必先导入阅读文本
     if st.session_state.word_source == "search" and st.session_state.current_word:
-        us_ph = f"/{st.session_state.us_phonetic}/" if st.session_state.us_phonetic else ""
-        uk_ph = f"/{st.session_state.uk_phonetic}/" if st.session_state.uk_phonetic else ""
         st.markdown(f"### {st.session_state.current_word}")
-        if us_ph or uk_ph:
-            st.caption(f"美 [{us_ph}]　英 [{uk_ph}]")
-        if st.session_state.word_audio_bytes:
-            st.audio(st.session_state.word_audio_bytes, format="audio/mp3")
-        if st.session_state.word_info:
-            st.info(st.session_state.word_info)
-            if st.button("⭐ 收藏入生词本", key="save_searched_word"):
-                add_to_vocab(st.session_state.current_word, st.session_state.word_info)
-                st.toast("已加入生词本！")
+        if st.session_state.us_phonetic:
+            st.caption(f"美式音标：/{st.session_state.us_phonetic}/")
+        if st.session_state.word_audio_us:
+            st.audio(st.session_state.word_audio_us, format="audio/mp3")
+            st.caption("🔊 美式发音")
+        if st.session_state.uk_phonetic:
+            st.caption(f"英式音标：/{st.session_state.uk_phonetic}/")
+        if st.session_state.word_audio_uk:
+            st.audio(st.session_state.word_audio_uk, format="audio/mp3")
+            st.caption("🔊 英式发音")
+        render_word_details("searched_word")
 
     if not st.session_state.vocab:
         st.caption("暂无生词，阅读时点击单词右侧的 ⭐ 收藏。")
@@ -362,9 +440,7 @@ with st.sidebar:
 
 # ================= 4. 主界面 =================
 col_lang, col_lock = st.columns([2, 1])
-
 with col_lang:
-    # 导入文本后，隐藏下拉框，变成文字，防误触
     if st.session_state.sentences:
         st.info(f"当前语言：{st.session_state.get('current_lang_name', '英语 (English)')}")
         if st.button("🔄 切换语言", use_container_width=True):
@@ -375,7 +451,6 @@ with col_lang:
     else:
         lang_option = st.selectbox("选择语言", ["英语 (English)", "日语 (日本語)", "法语 (Français)"])
         st.session_state.current_lang_name = lang_option
-
     lang_code = {"英语 (English)": "en", "日语 (日本語)": "ja", "法语 (Français)": "fr"}[lang_option]
     lang_name = {"英语 (English)": "English", "日语 (日本語)": "Japanese", "法语 (Français)": "French"}[lang_option]
 
@@ -413,83 +488,55 @@ if st.session_state.sentences:
     idx = min(st.session_state.idx, len(st.session_state.sentences) - 1)
     st.session_state.idx = idx
     sent = st.session_state.sentences[idx]
-
     st.progress((idx + 1) / len(st.session_state.sentences))
     st.caption(f"第 {idx + 1} / {len(st.session_state.sentences)} 句")
 
-    # ---- 句子展示与单词按钮 (优化排版) ----
-    words = sent.split() # 按空格切分，保留标点
-    cols = st.columns(3) # 手机端一行 3 个最舒服
-
+    words = sent.split()
+    cols = st.columns(3)
     for i, w in enumerate(words):
-        clean_w = re.sub(r'[^\w\'-]', '', w).lower()
+        clean_w = re.sub(r"[^\w'-]", "", w).lower()
         with cols[i % 3]:
             if st.button(w, key=f"w_{idx}_{i}", use_container_width=True):
                 st.session_state.current_word = clean_w
                 st.session_state.word_source = "reader"
                 st.session_state.word_info = "查询中..."
-
+                st.session_state.word_examples = []
+                st.session_state.word_example_audios = []
+                set_word_pronunciations(clean_w, lang_code)
                 if lang_code == "en":
-                    ph = get_phonetics(clean_w)
-                    st.session_state.us_phonetic, st.session_state.uk_phonetic = ph["us_text"], ph["uk_text"]
-                    if ph["audio"]:
-                        try:
-                            audio_response = requests.get(ph["audio"], timeout=8)
-                            audio_response.raise_for_status()
-                            st.session_state.audio_bytes = audio_response.content
-                        except requests.RequestException:
-                            st.session_state.audio_bytes = make_audio(w, lang=lang_code)
-                    else:
-                        st.session_state.audio_bytes = make_audio(w, lang=lang_code)
+                    st.session_state.audio_bytes = st.session_state.word_audio_uk or st.session_state.word_audio_us
                 else:
-                    st.session_state.us_phonetic, st.session_state.uk_phonetic = "", ""
                     st.session_state.audio_bytes = make_audio(w, lang=lang_code)
                 st.session_state.autoplay = True
-
-                if client:
-                    with st.spinner("分析语境中..."):
-                        prompt = f"""你是精通{lang_name}的语言与医学专家。在句子 "{sent}" 中点击了 "{clean_w}"。
-请极简解析（不要音标，不要废话）：
-1. 原形：
-2. 文中释义：(结合语境)
-3. 其他释义：(简要)
-4. 变形：(若有)
-5. 词根拆解：(若是医学/学术术语才写)"""
-                        if lang_code == "ja": prompt += "\n(日文请附上平假名注音)"
-
-                        text, err = chat(prompt, temperature=0.1)
-                        st.session_state.word_info = text if text else f"API报错，原因：{err}"
-                else:
-                    st.session_state.word_info = "请配置 API_KEY。"
+                lookup_word_details(clean_w, lang_name=lang_name, context=sent)
                 st.rerun()
 
-    # ---- 音频与单词解析区 ----
     st.divider()
     col_word, col_voice = st.columns([2, 1])
-
     with col_word:
         if st.session_state.current_word and st.session_state.word_source == "reader":
-            us_ph = f"/{st.session_state.get('us_phonetic', '')}/" if st.session_state.get('us_phonetic') else ""
-            uk_ph = f"/{st.session_state.get('uk_phonetic', '')}/" if st.session_state.get('uk_phonetic') else ""
-            ph_str = f"美 [{us_ph}] 英 [{uk_ph}]"
-            st.markdown(f"### {st.session_state.current_word} <span style='font-size:16px; color:gray;'>{ph_str}</span>", unsafe_allow_html=True)
-
-            if st.session_state.word_info:
-                st.info(st.session_state.word_info)
-                if st.button("⭐ 收藏入生词本"):
-                    add_to_vocab(st.session_state.current_word, st.session_state.word_info)
-                    st.toast("已加入生词本！")
+            st.markdown(f"### {st.session_state.current_word}")
+            if st.session_state.us_phonetic:
+                st.caption(f"美式音标：/{st.session_state.us_phonetic}/")
+            if st.session_state.word_audio_us:
+                st.audio(st.session_state.word_audio_us, format="audio/mp3")
+                st.caption("🔊 美式发音")
+            if st.session_state.uk_phonetic:
+                st.caption(f"英式音标：/{st.session_state.uk_phonetic}/")
+            if st.session_state.word_audio_uk:
+                st.audio(st.session_state.word_audio_uk, format="audio/mp3")
+                st.caption("🔊 英式发音")
+            render_word_details("reader_word")
 
     with col_voice:
         if st.session_state.audio_bytes:
-            audio_base64 = base64.b64encode(st.session_state.audio_bytes).decode('utf-8')
+            audio_base64 = base64.b64encode(st.session_state.audio_bytes).decode("utf-8")
             autoplay_tag = "autoplay" if st.session_state.autoplay else ""
             ts = time.time() if st.session_state.autoplay else 0
             audio_html = f'<audio {autoplay_tag} controls style="width: 100%; margin-top:10px;"><source src="data:audio/mp3;base64,{audio_base64}#t={ts}"></audio>'
             components.html(audio_html, height=60)
             st.session_state.autoplay = False
 
-    # ---- 句子发音解析 ----
     with st.expander("🗣️ 本句读法解析（连读/弱读/英文释义）"):
         st.caption("注意：TTS 是机器合成音。真实人类发音中的连读技巧需单独分析。")
         if st.button("🔍 生成解析"):
@@ -506,7 +553,6 @@ if st.session_state.sentences:
                     else:
                         st.error(f"解析失败，原因：{err}")
 
-    # ---- 播放控制 ----
     c1, c2, c3 = st.columns(3)
     with c1:
         if st.button("🔊 重播整句", use_container_width=True):
@@ -528,6 +574,5 @@ if st.session_state.sentences:
             st.session_state.current_word = ""
             auto_save_progress()
             st.rerun()
-
 else:
     st.info("👉 在上方粘贴文本，点击“导入并开始逐句听”。")
