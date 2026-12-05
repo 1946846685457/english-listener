@@ -1,5 +1,8 @@
-streamlit
-gTTS
-openai
-requests
-extra-streamlit-components
+streamlit>=1.40.0
+requests>=2.31.0
+gTTS>=2.5.0
+openai>=1.30.0
+extra-streamlit-components>=0.1.71
+pykakasi>=3.2.0
+pypinyin>=0.51.0
+jieba>=0.42.1
