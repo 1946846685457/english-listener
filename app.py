@@ -16,6 +16,8 @@ import extra_streamlit_components as stx
 st.set_page_config(page_title="智能外语阅读与精听", layout="wide")
 st.title("🎧 智能外语精听")
 
+MODEL_NAME = "DeepSeek/DeepSeek-V3:DeepSeek"
+
 @st.cache_resource
 def get_client():
     try:
@@ -29,13 +31,13 @@ client = get_client()
 cookie_manager = stx.CookieManager()
 
 # 状态初始化
-for key in ["sentences", "idx", "audio_bytes", "autoplay", "word_info", 
+for key in ["sentences", "idx", "audio_bytes", "autoplay", "word_info",
             "current_word", "us_phonetic", "uk_phonetic", "is_locked", "vocab", "sync_code", "raw_text", "current_lang_name"]:
     if key not in st.session_state:
         if key == "sentences": st.session_state[key] = []
         elif key == "idx": st.session_state[key] = 0
         elif key in ["autoplay", "is_locked"]: st.session_state[key] = False
-        elif key == "vocab": st.session_state[key] = [] 
+        elif key == "vocab": st.session_state[key] = []
         else: st.session_state[key] = ""
 
 # 读取本地生词本
@@ -144,7 +146,7 @@ with st.sidebar:
 
     st.divider()
     st.header("📖 我的生词本")
-    
+
     search_word = st.text_input("🔍 手动搜索单词")
     if search_word:
         st.session_state.current_word = search_word.lower()
@@ -155,12 +157,12 @@ with st.sidebar:
             except: pass
         else:
             st.session_state.audio_bytes = make_audio(search_word.lower())
-            
+
         if client:
             with st.spinner("解析中..."):
                 try:
                     prompt = f"请针对单词 '{search_word.lower()}' 给出极简解析（不写音标）：1. 原形 2. 释义 3. 变形 4. 词根(若是医学词)"
-                    resp = client.chat.completions.create(model="Qwen/Qwen2.5-7B-Instruct", messages=[{"role": "user", "content": prompt}], temperature=0.1)
+                    resp = client.chat.completions.create(model=MODEL_NAME, messages=[{"role": "user", "content": prompt}], temperature=0.1)
                     st.session_state.word_info = resp.choices[0].message.content
                 except Exception as e:
                     st.session_state.word_info = f"API错误: {e}"
@@ -191,7 +193,7 @@ with col_lang:
     if st.session_state.sentences:
         st.info(f"当前语言：{st.session_state.get('current_lang_name', '英语 (English)')}")
         if st.button("🔄 切换语言", use_container_width=True):
-            st.session_state.sentences = [] 
+            st.session_state.sentences = []
             st.session_state.current_lang_name = ""
             st.rerun()
         lang_option = st.session_state.current_lang_name
@@ -206,17 +208,17 @@ with col_lock:
     st.session_state.is_locked = st.toggle("🔒 锁定文本 (防误触)", value=st.session_state.is_locked)
 
 raw_text = st.text_area("粘贴外语文本", height=120, disabled=st.session_state.is_locked, value=st.session_state.raw_text)
-st.session_state.raw_text = raw_text 
+st.session_state.raw_text = raw_text
 
 if st.session_state.is_locked and raw_text:
     if st.button("🌐 一键全文翻译"):
         if client:
             with st.spinner("翻译中..."):
                 try:
-                    resp = client.chat.completions.create(model="Qwen/Qwen2.5-7B-Instruct", messages=[{"role": "user", "content": f"翻译成中文：\n{raw_text}"}])
+                    resp = client.chat.completions.create(model=MODEL_NAME, messages=[{"role": "user", "content": f"翻译成中文：\n{raw_text}"}])
                     st.success("翻译完成：")
                     st.write(resp.choices[0].message.content)
-                except Exception as e: 
+                except Exception as e:
                     st.error(f"翻译失败，原因：{e}")
 
 if not st.session_state.is_locked:
@@ -225,7 +227,7 @@ if not st.session_state.is_locked:
         if sents:
             st.session_state.sentences = sents
             st.session_state.idx = 0
-            st.session_state.audio_bytes = make_audio(sents[0], lang=lang_code) 
+            st.session_state.audio_bytes = make_audio(sents[0], lang=lang_code)
             st.session_state.autoplay = True
             st.session_state.word_info, st.session_state.current_word = "", ""
             st.rerun()
@@ -242,14 +244,14 @@ if st.session_state.sentences:
     # ---- 句子展示与单词按钮 (优化排版) ----
     words = sent.split() # 按空格切分，保留标点
     cols = st.columns(3) # 手机端一行 3 个最舒服
-    
+
     for i, w in enumerate(words):
         clean_w = re.sub(r'[^\w\'-]', '', w).lower()
         with cols[i % 3]:
             if st.button(w, key=f"w_{idx}_{i}", use_container_width=True):
                 st.session_state.current_word = clean_w
                 st.session_state.word_info = "查询中..."
-                
+
                 if lang_code == "en":
                     ph = get_phonetics(clean_w)
                     st.session_state.us_phonetic, st.session_state.uk_phonetic = ph["us_text"], ph["uk_text"]
@@ -261,7 +263,7 @@ if st.session_state.sentences:
                     st.session_state.us_phonetic, st.session_state.uk_phonetic = "", ""
                     st.session_state.audio_bytes = make_audio(w, lang=lang_code)
                 st.session_state.autoplay = True
-                
+
                 if client:
                     with st.spinner("分析语境中..."):
                         try:
@@ -273,8 +275,8 @@ if st.session_state.sentences:
 4. 变形：(若有)
 5. 词根拆解：(若是医学/学术术语才写)"""
                             if lang_code == "ja": prompt += "\n(日文请附上平假名注音)"
-                            
-                            resp = client.chat.completions.create(model="Qwen/Qwen2.5-7B-Instruct", messages=[{"role": "user", "content": prompt}], temperature=0.1)
+
+                            resp = client.chat.completions.create(model=MODEL_NAME, messages=[{"role": "user", "content": prompt}], temperature=0.1)
                             st.session_state.word_info = resp.choices[0].message.content
                         except Exception as e:
                             st.session_state.word_info = f"API报错，原因：{e}"
@@ -285,14 +287,14 @@ if st.session_state.sentences:
     # ---- 音频与单词解析区 ----
     st.divider()
     col_word, col_voice = st.columns([2, 1])
-    
+
     with col_word:
         if st.session_state.current_word:
             us_ph = f"/{st.session_state.get('us_phonetic', '')}/" if st.session_state.get('us_phonetic') else ""
             uk_ph = f"/{st.session_state.get('uk_phonetic', '')}/" if st.session_state.get('uk_phonetic') else ""
             ph_str = f"美 [{us_ph}] 英 [{uk_ph}]"
             st.markdown(f"### {st.session_state.current_word} <span style='font-size:16px; color:gray;'>{ph_str}</span>", unsafe_allow_html=True)
-            
+
             if st.session_state.word_info:
                 st.info(st.session_state.word_info)
                 if st.button("⭐ 收藏入生词本"):
@@ -320,12 +322,12 @@ if st.session_state.sentences:
 1. 发音技巧：(连读、失去爆破、弱读等，标明具体位置)
 2. 意群停顿：(在哪里断句)
 3. 英文释义：(用简单的英文解释这句的意思)"""
-                        resp = client.chat.completions.create(model="Qwen/Qwen2.5-7B-Instruct", messages=[{"role": "user", "content": prompt}])
+                        resp = client.chat.completions.create(model=MODEL_NAME, messages=[{"role": "user", "content": prompt}])
                         st.success(resp.choices[0].message.content)
-                    except Exception as e: 
+                    except Exception as e:
                         st.error(f"解析失败，原因：{e}")
 
-    # ---- 播放控制 ----
+    # ---- 撮放控制 ----
     c1, c2, c3 = st.columns(3)
     with c1:
         if st.button("🔊 重播整句", use_container_width=True):
@@ -336,15 +338,15 @@ if st.session_state.sentences:
             st.session_state.idx = idx - 1
             st.session_state.audio_bytes = make_audio(st.session_state.sentences[st.session_state.idx], lang=lang_code)
             st.session_state.autoplay = True
-            st.session_state.current_word = "" 
+            st.session_state.current_word = ""
             st.rerun()
     with c3:
         if st.button("下一句 ▶️", disabled=(idx >= len(st.session_state.sentences) - 1), use_container_width=True):
             st.session_state.idx = idx + 1
             st.session_state.audio_bytes = make_audio(st.session_state.sentences[st.session_state.idx], lang=lang_code)
             st.session_state.autoplay = True
-            st.session_state.current_word = "" 
-            
+            st.session_state.current_word = ""
+
             if st.session_state.sync_code:
                 save_to_cloud(st.session_state.sync_code, {
                     "vocab": st.session_state.vocab, "raw_text": st.session_state.raw_text,
