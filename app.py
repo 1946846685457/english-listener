@@ -16,7 +16,7 @@ import extra_streamlit_components as stx
 st.set_page_config(page_title="智能外语阅读与精听", layout="wide")
 st.title("🎧 智能外语精听")
 
-MODEL_NAME = "DeepSeek/DeepSeek-V3:DeepSeek"
+MODEL_NAME = "deepseek-ai/DeepSeek-V2-Chat"
 
 @st.cache_resource
 def get_client():
@@ -327,7 +327,7 @@ if st.session_state.sentences:
                     except Exception as e:
                         st.error(f"解析失败，原因：{e}")
 
-    # ---- 撮放控制 ----
+    # ---- 播放控制 ----
     c1, c2, c3 = st.columns(3)
     with c1:
         if st.button("🔊 重播整句", use_container_width=True):
