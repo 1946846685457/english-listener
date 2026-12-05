@@ -1,6 +1,7 @@
 import streamlit as st
 import re
 import io
+import html
 import base64
 import requests
 import time
@@ -28,6 +29,20 @@ BASE_URL = "https://api-inference.modelscope.cn/v1"
  
 # ================= 1. 页面配置与初始化 =================
 st.set_page_config(page_title="智能外语阅读与精听", layout="centered")
+st.markdown("""
+<style>
+/* 整句文本 */
+.sent-box { font-size: 1.3rem; line-height: 1.9; padding: 4px 0 10px 0; word-break: break-word; }
+/* 单词区：横向排列、自动换行、顺序保持 */
+.st-key-words div[data-testid="stButton"] { display: inline-block; width: auto !important; margin: 2px 4px 2px 0; }
+.st-key-words button { padding: 2px 12px !important; min-height: 34px !important; font-size: 1rem; }
+/* 选中词改为蓝色高亮 */
+.st-key-words button[kind="primary"],
+.st-key-words button[data-testid="baseButton-primary"] {
+    background-color: #2563eb !important; border-color: #2563eb !important; color: #ffffff !important;
+}
+</style>
+""", unsafe_allow_html=True)
 st.title("🎧 智能外语精听")
  
 @st.cache_resource
@@ -47,6 +62,7 @@ default_states = {
     "sentences": [],
     "idx": 0,
     "audio_bytes": b"",
+    "audio_ts": 0,
     "autoplay": False,
     "word_info": "",
     "current_word": "",
@@ -202,6 +218,22 @@ def get_clean_phonetics(word):
     except: pass
     return res_data
  
+def play_audio(audio):
+    """每次播放都刷新时间戳，保证同一个词重复点击也能重新发声。"""
+    st.session_state.audio_bytes = audio
+    st.session_state.audio_ts = int(time.time() * 1000)
+    st.session_state.autoplay = True
+    st.rerun()
+ 
+def render_audio(autoplay=False):
+    if not st.session_state.audio_bytes: return
+    b64 = base64.b64encode(st.session_state.audio_bytes).decode("utf-8")
+    auto = "autoplay" if autoplay else ""
+    # 加时间戳，避免浏览器把同一段音频当成缓存不重播
+    ts = st.session_state.get("audio_ts", 0)
+    components.html(f'<audio {auto} controls style="width:100%;"><source src="data:audio/mp3;base64,{b64}#t={ts}"></audio>', height=60)
+    st.session_state.autoplay = False
+ 
 # 云端同步
 def save_to_cloud(sync_code, data):
     if not sync_code: return
@@ -286,9 +318,11 @@ if st.session_state.view == "input":
             st.session_state.sentences = sents
             st.session_state.idx = 0
             st.session_state.view = "reading"
-            st.session_state.audio_bytes = make_audio(sents[0], lang_code)
-            st.session_state.autoplay = True
             st.session_state.selected_word = ""
+            st.session_state.word_info = ""
+            st.session_state.audio_bytes = make_audio(sents[0], lang_code)
+            st.session_state.audio_ts = int(time.time() * 1000)
+            st.session_state.autoplay = True
             # 保存本地缓存
             cookie_manager.set("my_raw_text", raw_text)
             cookie_manager.set("my_sentences", json.dumps(sents))
@@ -312,71 +346,74 @@ elif st.session_state.view == "reading":
     st.progress((st.session_state.idx + 1) / len(st.session_state.sentences))
     st.caption(f"第 {st.session_state.idx + 1} / {len(st.session_state.sentences)} 句")
  
-    # 拆词排版（强制 3 列，点击高亮并发音）
-    words = sent.split()
-    cols = st.columns(3)
-    for i, w in enumerate(words):
-        clean_w = re.sub(r'[^\w\'-]', '', w).lower()
-        with cols[i % 3]:
-            # 高亮判断
-            is_selected = (clean_w == st.session_state.get("selected_word", ""))
-            btn_type = "primary" if is_selected else "secondary"
+    # ---- 整句文本（先让句子可见）----
+    st.markdown(f"<div class='sent-box'>{html.escape(sent)}</div>", unsafe_allow_html=True)
  
-            if st.button(w, key=f"btn_{st.session_state.idx}_{i}", use_container_width=True, type=btn_type):
+    # ---- 选中词的快捷操作条（紧贴句子下方，不用滚到页面底部）----
+    if st.session_state.get("selected_word"):
+        sel = st.session_state.selected_word
+        us_p = f"/{st.session_state.us_phonetic}/" if st.session_state.us_phonetic else ""
+        uk_p = f"/{st.session_state.uk_phonetic}/" if st.session_state.uk_phonetic else ""
+        ph_bits = [x for x in [f"美 {us_p}" if us_p else "", f"英 {uk_p}" if uk_p else ""] if x]
+        st.markdown(
+            f"**已选：{sel}**"
+            + (f" <span style='color:#666;font-size:0.9rem;'>{'  '.join(ph_bits)}</span>" if ph_bits else ""),
+            unsafe_allow_html=True,
+        )
+        qa1, qa2 = st.columns(2)
+        if qa1.button("🔊 再听一次", use_container_width=True, key="sel_replay"):
+            play_audio(make_audio(sel, lang_code))
+        if qa2.button("🔍 查看详细解析", use_container_width=True, type="primary", key="sel_detail"):
+            st.session_state.view = "detail"
+            st.rerun()
+ 
+    # ---- 单词区：横向排布、保持原顺序 ----
+    words = sent.split()
+    with st.container(key="words"):
+        for i, w in enumerate(words):
+            clean_w = re.sub(r'[^\w\'-]', '', w).lower()
+            is_selected = (clean_w == st.session_state.get("selected_word", ""))
+            if st.button(w, key=f"btn_{st.session_state.idx}_{i}",
+                         type="primary" if is_selected else "secondary"):
                 st.session_state.current_word = clean_w
                 st.session_state.selected_word = clean_w
-                st.session_state.word_info = "" # 清空上次的查词信息
+                st.session_state.word_info = ""
  
                 if lang_code == "en":
                     ph = get_clean_phonetics(clean_w)
                     st.session_state.us_phonetic, st.session_state.uk_phonetic = ph["us_text"], ph["uk_text"]
                     if ph["audio"]:
-                        try: st.session_state.audio_bytes = requests.get(ph["audio"]).content
-                        except: st.session_state.audio_bytes = make_audio(w, lang_code)
+                        try:
+                            audio = requests.get(ph["audio"], timeout=5).content
+                        except Exception:
+                            audio = make_audio(w, lang_code)
                     else:
-                        st.session_state.audio_bytes = make_audio(w, lang_code)
+                        audio = make_audio(w, lang_code)
                 else:
                     st.session_state.us_phonetic, st.session_state.uk_phonetic = "", ""
-                    st.session_state.audio_bytes = make_audio(w, lang_code)
+                    audio = make_audio(w, lang_code)
  
-                st.session_state.autoplay = True
-                st.rerun()
- 
-    # ---- 跳转详情页的选择按钮 ----
-    if st.session_state.get("selected_word"):
-        if st.button(f"🔍 查看 [{st.session_state.selected_word}] 的详细解析", use_container_width=True, type="primary"):
-            st.session_state.view = "detail"
-            st.rerun()
+                play_audio(audio)
  
     st.divider()
  
     # 播放器
-    if st.session_state.audio_bytes:
-        audio_b64 = base64.b64encode(st.session_state.audio_bytes).decode('utf-8')
-        auto_tag = "autoplay" if st.session_state.autoplay else ""
-        components.html(f'<audio {auto_tag} controls style="width:100%;"><source src="data:audio/mp3;base64,{audio_b64}"></audio>', height=60)
-        st.session_state.autoplay = False
+    render_audio(autoplay=st.session_state.autoplay)
  
     # 底部控制
     c1, c2, c3 = st.columns(3)
     if c1.button("🔊 重播整句", use_container_width=True):
-        st.session_state.audio_bytes = make_audio(sent, lang_code)
-        st.session_state.autoplay = True
-        st.rerun()
+        play_audio(make_audio(sent, lang_code))
     if c2.button("⬅️ 上一句", disabled=(st.session_state.idx == 0), use_container_width=True):
         st.session_state.idx -= 1
-        st.session_state.audio_bytes = make_audio(st.session_state.sentences[st.session_state.idx], lang_code)
-        st.session_state.autoplay = True
         st.session_state.selected_word = ""
         cookie_manager.set("my_idx", str(st.session_state.idx))
-        st.rerun()
+        play_audio(make_audio(st.session_state.sentences[st.session_state.idx], lang_code))
     if c3.button("下一句 ▶️", disabled=(st.session_state.idx >= len(st.session_state.sentences) - 1), use_container_width=True):
         st.session_state.idx += 1
-        st.session_state.audio_bytes = make_audio(st.session_state.sentences[st.session_state.idx], lang_code)
-        st.session_state.autoplay = True
         st.session_state.selected_word = ""
         cookie_manager.set("my_idx", str(st.session_state.idx))
-        st.rerun()
+        play_audio(make_audio(st.session_state.sentences[st.session_state.idx], lang_code))
  
     # 整句解析
     with st.expander("🗣️ 本句读法解析 (连读/弱读/翻译)"):
@@ -408,9 +445,7 @@ elif st.session_state.view == "detail":
  
     st.markdown(f"## {word} <span style='font-size:18px; color:gray;'>{p_str}</span>", unsafe_allow_html=True)
  
-    if st.session_state.audio_bytes:
-        audio_b64 = base64.b64encode(st.session_state.audio_bytes).decode('utf-8')
-        components.html(f'<audio controls style="width:100%;"><source src="data:audio/mp3;base64,{audio_b64}"></audio>', height=60)
+    render_audio()
  
     st.divider()
  
