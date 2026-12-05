@@ -16,7 +16,7 @@ import extra_streamlit_components as stx
 st.set_page_config(page_title="智能外语阅读与精听", layout="wide")
 st.title("🎧 智能外语精听")
 
-MODEL_NAME = "deepseek-ai/DeepSeek-V2-Chat"
+MODEL_NAME = "Qwen/Qwen3.8-27B"
 
 @st.cache_resource
 def get_client():
@@ -162,7 +162,7 @@ with st.sidebar:
             with st.spinner("解析中..."):
                 try:
                     prompt = f"请针对单词 '{search_word.lower()}' 给出极简解析（不写音标）：1. 原形 2. 释义 3. 变形 4. 词根(若是医学词)"
-                    resp = client.chat.completions.create(model=MODEL_NAME, messages=[{"role": "user", "content": prompt}], temperature=0.1)
+                    resp = client.chat.completions.create(model=MODEL_NAME, messages=[{"role": "user", "content": prompt}], temperature=0.1, max_tokens=3000)
                     st.session_state.word_info = resp.choices[0].message.content
                 except Exception as e:
                     st.session_state.word_info = f"API错误: {e}"
@@ -215,7 +215,7 @@ if st.session_state.is_locked and raw_text:
         if client:
             with st.spinner("翻译中..."):
                 try:
-                    resp = client.chat.completions.create(model=MODEL_NAME, messages=[{"role": "user", "content": f"翻译成中文：\n{raw_text}"}])
+                    resp = client.chat.completions.create(model=MODEL_NAME, messages=[{"role": "user", "content": f"翻译成中文：\n{raw_text}"}], max_tokens=3000)
                     st.success("翻译完成：")
                     st.write(resp.choices[0].message.content)
                 except Exception as e:
@@ -276,7 +276,7 @@ if st.session_state.sentences:
 5. 词根拆解：(若是医学/学术术语才写)"""
                             if lang_code == "ja": prompt += "\n(日文请附上平假名注音)"
 
-                            resp = client.chat.completions.create(model=MODEL_NAME, messages=[{"role": "user", "content": prompt}], temperature=0.1)
+                            resp = client.chat.completions.create(model=MODEL_NAME, messages=[{"role": "user", "content": prompt}], temperature=0.1, max_tokens=3000)
                             st.session_state.word_info = resp.choices[0].message.content
                         except Exception as e:
                             st.session_state.word_info = f"API报错，原因：{e}"
@@ -322,7 +322,7 @@ if st.session_state.sentences:
 1. 发音技巧：(连读、失去爆破、弱读等，标明具体位置)
 2. 意群停顿：(在哪里断句)
 3. 英文释义：(用简单的英文解释这句的意思)"""
-                        resp = client.chat.completions.create(model=MODEL_NAME, messages=[{"role": "user", "content": prompt}])
+                        resp = client.chat.completions.create(model=MODEL_NAME, messages=[{"role": "user", "content": prompt}], max_tokens=3000)
                         st.success(resp.choices[0].message.content)
                     except Exception as e:
                         st.error(f"解析失败，原因：{e}")
