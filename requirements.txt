@@ -1,2 +1,5 @@
 streamlit
 gTTS
+openai
+requests
+extra-streamlit-components
