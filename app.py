@@ -6,7 +6,6 @@ import base64
 import requests
 import time
 import json
-import hashlib
 import uuid
 from gtts import gTTS
 from openai import OpenAI
@@ -16,7 +15,6 @@ import extra_streamlit_components as stx
 # ================= 🌟 模型配置区（只改这一处即可） =================
 MODEL_NAME = "Qwen/Qwen3.8-27B"
  
-# 自动降级备选：按顺序尝试，不在清单里的会被自动跳过
 MODEL_FALLBACKS = [
     "Qwen/Qwen3.5-397B-A17B",
     "Qwen/Qwen3.8-Flash-Next",
@@ -31,15 +29,12 @@ st.markdown("""
 <style>
 /* 整句文本 */
 .sent-box { font-size: 1.3rem; line-height: 1.9; padding: 4px 0 8px 0; word-break: break-word; }
-/* 句中选中词：蓝色高亮（不依赖组件配色，一定生效） */
+/* 句中选中词：蓝色高亮 */
 .sent-box .hl { background-color: #2563eb; color: #ffffff; border-radius: 4px; padding: 0 3px; }
-/* 胶囊选中态改蓝（多重选择器兜底） */
-[data-testid="stPills"] button[aria-checked="true"],
-[data-testid="stPills"] button[aria-selected="true"],
-[data-testid="stPills"] button[kind="pillsActive"],
-[data-testid="stPills"] button[data-testid="stBaseButton-pillsActive"] {
-    background-color: #2563eb !important; border-color: #2563eb !important; color: #ffffff !important;
-}
+/* 单词区：强制横向排列、自动换行、保持顺序 */
+.st-key-wordflex div[data-testid="stVerticalBlock"] { display: flex !important; flex-wrap: wrap !important; gap: 6px !important; }
+.st-key-wordflex div[data-testid="stButton"] { width: auto !important; }
+.st-key-wordflex button { padding: 2px 12px !important; min-height: 34px !important; font-size: 1rem; }
 </style>
 """, unsafe_allow_html=True)
 st.title("🎧 智能外语精听")
@@ -59,27 +54,15 @@ default_states = {
     "view": "input", "sentences": [], "idx": 0,
     "audio_bytes": b"", "audio_ts": 0, "autoplay": False,
     "word_info": "", "current_word": "", "selected_word": "",
-    "us_phonetic": "", "uk_phonetic": "", "is_locked": False,
-    "vocab": [], "sync_code": "", "raw_text": "",
-    "current_lang": "英语 (English)",
+    "us_phonetic": "", "uk_phonetic": "", "phonetic_all": [],
+    "word_audio": b"", "word_index": -1, "is_locked": False,
+    "vocab": [], "raw_text": "", "current_lang": "英语 (English)",
     "model_chain": [], "model_pos": 0, "model_note": "", "degraded_note": "",
-    "_pills_key": "", "_last_pick": None, "_replay": False,
+    "_cookie_read": False, "_restored": False, "_pending_save": False,
 }
 for k, v in default_states.items():
     if k not in st.session_state:
         st.session_state[k] = v
- 
-if not st.session_state.vocab and cookie_manager.get(cookie="my_vocab"):
-    try: st.session_state.vocab = json.loads(cookie_manager.get(cookie="my_vocab"))
-    except: pass
-if not st.session_state.raw_text and cookie_manager.get(cookie="my_raw_text"):
-    st.session_state.raw_text = cookie_manager.get(cookie="my_raw_text")
-    try:
-        st.session_state.sentences = json.loads(cookie_manager.get(cookie="my_sentences") or "[]")
-        st.session_state.idx = int(cookie_manager.get(cookie="my_idx") or 0)
-    except Exception:
-        st.session_state.sentences, st.session_state.idx = [], 0
-    if st.session_state.sentences: st.session_state.view = "reading"
  
 # ================= 模型可用性与自动降级 =================
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -171,7 +154,6 @@ def make_audio(text, lang_code="en"):
     except: return b""
  
 def download_audio(url):
-    """词典音频下载，内容太小或失败都视为无效。"""
     if not url: return b""
     try:
         r = requests.get(url, timeout=6)
@@ -182,32 +164,47 @@ def download_audio(url):
     return b""
  
 def split_sentences(text):
-    parts = re.split(r'(?<=[.!?])\s+|\n+', text.strip())
+    parts = re.split(r'(?<=[.!?])\s+|\n+', (text or "").strip())
     return [p.strip() for p in parts if p.strip()]
  
 def get_clean_phonetics(word):
-    res_data = {"us_text": "", "uk_text": "", "audio": ""}
+    res = {"us_text": "", "uk_text": "", "audio": "", "all_texts": []}
     try:
-        res = requests.get(f"https://api.dictionaryapi.dev/api/v2/entries/en/{word}", timeout=4)
-        if res.status_code == 200:
-            phonetics = res.json()[0].get('phonetics', [])
-            for p in phonetics:
-                a, t = p.get('audio', ''), p.get('text', '')
-                t = t.strip("/")
-                if '-us.mp3' in a: res_data["us_text"], res_data["audio"] = t, res_data["audio"] or a
-                elif '-uk.mp3' in a: res_data["uk_text"], res_data["audio"] = t, res_data["audio"] or a
-            if not res_data["audio"] and phonetics:
-                res_data["audio"] = phonetics[0].get('audio', '')
-                res_data["us_text"] = phonetics[0].get('text', '').strip("/")
-    except: pass
-    return res_data
+        r = requests.get(f"https://api.dictionaryapi.dev/api/v2/entries/en/{word}", timeout=4)
+        if r.status_code != 200:
+            return res
+        data = r.json()
+        if not isinstance(data, list) or not data:
+            return res
+        phonetics = data[0].get("phonetics", []) or []
+        for p in phonetics:
+            a = (p.get("audio") or "").lower()
+            t = (p.get("text") or "").strip("/")
+            if t and t not in res["all_texts"]:
+                res["all_texts"].append(t)
+            if "-us.mp3" in a and not res["us_text"]:
+                res["us_text"], res["audio"] = t, res["audio"] or p.get("audio", "")
+            elif "-uk.mp3" in a and not res["uk_text"]:
+                res["uk_text"], res["audio"] = t, res["audio"] or p.get("audio", "")
+        if not res["audio"] and phonetics:
+            p0 = phonetics[0]
+            res["audio"] = p0.get("audio", "")
+            res["us_text"] = (p0.get("text") or "").strip("/")
+    except Exception:
+        pass
+    return res
  
 def word_audio(display_word, lang_code, dict_audio_url=""):
-    """优先用词典真人音，拿不到就退回 TTS；保证一定有声。"""
     if dict_audio_url:
         a = download_audio(dict_audio_url)
         if a: return a
     return make_audio(display_word, lang_code)
+ 
+def context_phrase(sent, word_index, span=3):
+    toks = sent.split()
+    lo = max(0, word_index - span)
+    hi = min(len(toks), word_index + span + 1)
+    return " ".join(toks[lo:hi])
  
 def set_audio(audio):
     st.session_state.audio_bytes = audio
@@ -222,12 +219,11 @@ def render_audio(autoplay=False):
     if not st.session_state.audio_bytes: return
     b64 = base64.b64encode(st.session_state.audio_bytes).decode("utf-8")
     auto = "autoplay" if autoplay else ""
-    ts = st.session_state.get("audio_ts", 0)  # 时间戳避免浏览器当成缓存不重播
+    ts = st.session_state.get("audio_ts", 0)
     components.html(f'<audio {auto} controls style="width:100%;"><source src="data:audio/mp3;base64,{b64}#t={ts}"></audio>', height=60)
     st.session_state.autoplay = False
  
 def sentence_html(sent, selected):
-    """整句渲染，选中词用蓝色高亮。"""
     if not selected:
         return f"<div class='sent-box'>{html.escape(sent)}</div>"
     out = []
@@ -263,6 +259,34 @@ def load_from_cloud(sync_code):
  
 st.session_state["model_chain"], st.session_state["model_note"] = build_chain()
  
+# ================= 本地存档：只用一个 cookie，每轮最多读写一次 =================
+# 说明：extra_streamlit_components 的 CookieManager 每次 get/set 都会渲染一个组件，
+# 同一轮里多次调用会触发 StreamlitDuplicateElementKey，因此这里合并成一个 cookie，
+# 且读取只在首轮、写入只在脚本末尾各一次。
+if not st.session_state["_cookie_read"]:
+    st.session_state["_cookie_read"] = True
+    try:
+        _saved = cookie_manager.get(cookie="app_state")
+    except Exception:
+        _saved = None
+    if _saved and not st.session_state["_restored"]:
+        try:
+            d = json.loads(_saved)
+            st.session_state.raw_text = d.get("raw", "")
+            st.session_state.vocab = d.get("vocab", []) or []
+            st.session_state.idx = int(d.get("idx", 0) or 0)
+            st.session_state.sentences = split_sentences(st.session_state.raw_text)
+            if st.session_state.sentences:
+                st.session_state.idx = min(st.session_state.idx, len(st.session_state.sentences) - 1)
+                st.session_state.view = "reading"
+            st.session_state["_restored"] = True
+        except Exception:
+            pass
+ 
+def request_save():
+    """只打标记，真正的写入在脚本末尾统一做一次。"""
+    st.session_state["_pending_save"] = True
+ 
 # ================= 侧边栏 =================
 with st.sidebar:
     dn = st.session_state.pop("degraded_note", "")
@@ -274,11 +298,11 @@ with st.sidebar:
         st.warning(st.session_state["model_note"])
  
     with st.expander("☁️ 跨设备同步 (可选)"):
-        if not st.session_state.sync_code:
+        if not st.session_state.get("sync_code"):
             if st.button("生成专属同步码", key="sb_sync_new"):
                 st.session_state.sync_code = uuid.uuid4().hex[:8]
                 st.rerun()
-        if st.session_state.sync_code:
+        if st.session_state.get("sync_code"):
             st.success(f"同步码：`{st.session_state.sync_code}`")
             col1, col2 = st.columns(2)
             if col1.button("⬆️ 上传", use_container_width=True, key="sb_up"):
@@ -303,10 +327,10 @@ with st.sidebar:
     else:
         for i, v in enumerate(reversed(st.session_state.vocab)):
             with st.expander(f"⭐ {v['word']}"):
-                st.caption(v['info'].replace("\n", " "))
+                st.caption(str(v.get('info', '')).replace("\n", " "))
                 if st.button("🗑️ 删除", key=f"sb_del_{i}"):
                     st.session_state.vocab.remove(v)
-                    cookie_manager.set("my_vocab", json.dumps(st.session_state.vocab, ensure_ascii=False))
+                    request_save()
                     st.rerun()
  
 # ================= 视图 1：输入页 =================
@@ -327,11 +351,9 @@ if st.session_state.view == "input":
             st.session_state.selected_word = ""
             st.session_state.current_word = ""
             st.session_state.word_info = ""
-            st.session_state["_last_pick"] = None
+            st.session_state.word_index = -1
             set_audio(make_audio(sents[0], lang_code))
-            cookie_manager.set("my_raw_text", raw_text)
-            cookie_manager.set("my_sentences", json.dumps(sents))
-            cookie_manager.set("my_idx", "0")
+            request_save()
             st.rerun()
  
 # ================= 视图 2：阅读页 =================
@@ -350,72 +372,60 @@ elif st.session_state.view == "reading":
     st.progress((st.session_state.idx + 1) / len(st.session_state.sentences))
     st.caption(f"第 {st.session_state.idx + 1} / {len(st.session_state.sentences)} 句")
  
-    # 整句（选中词蓝色高亮）
+    # 整句：选中词蓝色高亮，与下面点的词永远同一来源，不会错位
     st.markdown(sentence_html(sent, st.session_state.get("selected_word", "")), unsafe_allow_html=True)
  
-    # ---- 词胶囊：横向排列、保持原顺序 ----
+    # ---- 单词：全部白底按钮，无选中色；横向排列由 CSS 控制 ----
     words = sent.split()
-    pills_key = f"pills_{st.session_state.idx}"
-    st.session_state["_pills_key"] = pills_key
+    with st.container(key="wordflex"):
+        for i, w in enumerate(words):
+            clean = re.sub(r"[^\w'-]", "", w).lower()
+            if st.button(w, key=f"wd_{st.session_state.idx}_{i}"):
+                st.session_state.selected_word = clean
+                st.session_state.current_word = clean
+                st.session_state.word_index = i
+                st.session_state.word_info = ""
+                if lang_code == "en":
+                    ph = get_clean_phonetics(clean)
+                    st.session_state.us_phonetic = ph["us_text"]
+                    st.session_state.uk_phonetic = ph["uk_text"]
+                    st.session_state["phonetic_all"] = ph["all_texts"][:3]
+                    audio = word_audio(w, lang_code, ph["audio"])
+                else:
+                    st.session_state.us_phonetic = ""
+                    st.session_state.uk_phonetic = ""
+                    st.session_state["phonetic_all"] = []
+                    audio = word_audio(w, lang_code)
+                st.session_state["word_audio"] = audio
+                set_audio(audio)
+                st.rerun()
  
-    def on_pick_change():
-        key = st.session_state.get("_pills_key")
-        if not key: return
-        val = st.session_state.get(key)
-        if val is None:
-            last = st.session_state.get("_last_pick")
-            if last is not None:
-                # 再次点同一个词：恢复选中（保持高亮）并触发重播
-                st.session_state[key] = last
-                st.session_state["_replay"] = True
-                return
-        st.session_state["_last_pick"] = val
- 
-    sel = st.pills("点词", options=list(range(len(words))),
-                   format_func=lambda i: words[i], selection_mode="single",
-                   key=pills_key, on_change=on_pick_change,
-                   label_visibility="collapsed")
- 
-    if sel is not None:
-        disp = words[sel]
-        clean = re.sub(r"[^\w'-]", "", disp).lower()
-        is_new = clean != st.session_state.get("selected_word")
-        want_replay = st.session_state.pop("_replay", False)
- 
-        if is_new:
-            st.session_state.selected_word = clean
-            st.session_state.current_word = clean
-            st.session_state.word_info = ""
-            if lang_code == "en":
-                ph = get_clean_phonetics(clean)
-                st.session_state.us_phonetic, st.session_state.uk_phonetic = ph["us_text"], ph["uk_text"]
-                set_audio(word_audio(disp, lang_code, ph["audio"]))
-            else:
-                st.session_state.us_phonetic, st.session_state.uk_phonetic = "", ""
-                set_audio(word_audio(disp, lang_code))
-        elif want_replay:
-            set_audio(word_audio(disp, lang_code))
- 
-    # 播放器紧贴词胶囊下方
     render_audio(autoplay=st.session_state.autoplay)
  
-    # 选中词的操作条：紧邻胶囊，不用滚到底部
+    # ---- 选中词操作区：紧贴单词区下方 ----
     if st.session_state.get("selected_word"):
         sel_word = st.session_state.selected_word
+        wi = st.session_state.get("word_index", -1)
         us_p = f"/{st.session_state.us_phonetic}/" if st.session_state.us_phonetic else ""
         uk_p = f"/{st.session_state.uk_phonetic}/" if st.session_state.uk_phonetic else ""
-        ph_bits = [x for x in [f"美 {us_p}" if us_p else "", f"英 {uk_p}" if uk_p else ""] if x]
+        all_ph = st.session_state.get("phonetic_all") or []
+        ph_line = "  ".join([x for x in [f"美 {us_p}" if us_p else "", f"英 {uk_p}" if uk_p else ""] if x])
         st.markdown(
             f"**已选：{html.escape(sel_word)}**"
-            + (f" <span style='color:#666;font-size:0.9rem;'>{'  '.join(ph_bits)}</span>" if ph_bits else ""),
+            + (f" <span style='color:#666;font-size:0.9rem;'>{ph_line}</span>" if ph_line else ""),
             unsafe_allow_html=True)
-        ob1, ob2 = st.columns(2)
-        if ob1.button("🔊 再听一次", use_container_width=True, key=f"rd_replay_{st.session_state.idx}"):
-            play_audio(make_audio(sel_word, lang_code))
-        if ob2.button("🔍 查看详细解析", use_container_width=True, type="primary",
-                      key=f"rd_detail_{st.session_state.idx}"):
+        if len(all_ph) > 1:
+            st.caption("词典收录多个读音：" + " · ".join(f"/{t}/" for t in all_ph) + "（the、a 这类词会因语境不同）")
+ 
+        ob1, ob2, ob3 = st.columns(3)
+        if ob1.button("🔊 单词音", use_container_width=True, key=f"rd_w_{wi}"):
+            play_audio(st.session_state.get("word_audio") or make_audio(sel_word, lang_code))
+        if ob2.button("🔊 语境音", use_container_width=True, key=f"rd_c_{wi}"):
+            play_audio(make_audio(context_phrase(sent, wi), lang_code))
+        if ob3.button("🔍 详情", use_container_width=True, type="primary", key=f"rd_d_{wi}"):
             st.session_state.view = "detail"
             st.rerun()
+        st.caption("单词音是词典标准读法；语境音按原句前后文合成，能听出弱读与连读。")
  
     st.divider()
  
@@ -426,15 +436,15 @@ elif st.session_state.view == "reading":
                  key=f"rd_prev_{st.session_state.idx}"):
         st.session_state.idx -= 1
         st.session_state.selected_word = ""
-        st.session_state["_last_pick"] = None
-        cookie_manager.set("my_idx", str(st.session_state.idx))
+        st.session_state.word_index = -1
+        request_save()
         play_audio(make_audio(st.session_state.sentences[st.session_state.idx], lang_code))
     if c3.button("下一句 ▶️", disabled=(st.session_state.idx >= len(st.session_state.sentences) - 1),
                  use_container_width=True, key=f"rd_next_{st.session_state.idx}"):
         st.session_state.idx += 1
         st.session_state.selected_word = ""
-        st.session_state["_last_pick"] = None
-        cookie_manager.set("my_idx", str(st.session_state.idx))
+        st.session_state.word_index = -1
+        request_save()
         play_audio(make_audio(st.session_state.sentences[st.session_state.idx], lang_code))
  
     with st.expander("🗣️ 本句读法解析 (连读/弱读/翻译)"):
@@ -489,8 +499,21 @@ elif st.session_state.view == "detail":
     if st.button("⭐ 收藏入生词本", use_container_width=True, key="dt_star"):
         if word and not any(v['word'] == word for v in st.session_state.vocab):
             st.session_state.vocab.append({"word": word, "info": st.session_state.word_info})
-            cookie_manager.set("my_vocab", json.dumps(st.session_state.vocab, ensure_ascii=False))
+            request_save()
             st.toast("已收藏！")
             st.rerun()
         else:
             st.toast("已在生词本中。")
+ 
+# ================= 末尾统一写一次 cookie =================
+if st.session_state.pop("_pending_save", False):
+    try:
+        payload = json.dumps({
+            "raw": st.session_state.raw_text[:1800],
+            "idx": st.session_state.idx,
+            "vocab": st.session_state.vocab[-50:],
+        }, ensure_ascii=False)
+        if len(payload) < 3800:
+            cookie_manager.set("app_state", payload)
+    except Exception:
+        pass
