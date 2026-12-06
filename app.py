@@ -31,28 +31,41 @@ st.markdown("""
 div.stButton > button[kind="primary"] { background-color: #2563eb !important; border-color: #2563eb !important; color: white !important; }
 div.stButton > button[kind="primary"]:hover { background-color: #1d4ed8 !important; border-color: #1d4ed8 !important; }
 
-/* 倾听模式：强制 3 列 */
+/* 🎧 倾听模式：强制 3 列，白块按钮 */
 .st-key-word_grid [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; gap: 0.25rem !important; }
 .st-key-word_grid [data-testid="stHorizontalBlock"] > div { flex: 1 1 0% !important; min-width: 0 !important; width: 0 !important; padding: 0 2px !important; }
 .st-key-word_grid div.stButton, .st-key-word_grid div.stButton > button { width: 100% !important; min-width: 0 !important; }
 .st-key-word_grid div.stButton > button { white-space: normal; overflow-wrap: anywhere; min-height: 2.6rem; padding-left: 0.25rem; padding-right: 0.25rem; }
 
-/* 精读模式：透明无边框，自然流式排版 */
-.st-key-word_grid_intensive div[data-testid="stHorizontalBlock"] { flex-wrap: wrap !important; gap: 0px !important; }
-.st-key-word_grid_intensive div[data-testid="stHorizontalBlock"] > div { flex: 0 0 auto !important; width: auto !important; min-width: 0 !important; padding: 0 !important; }
+/* 📖 精读模式：彻底抹除按钮痕迹，变成流水文本 */
+.st-key-word_grid_intensive [data-testid="stVerticalBlock"] {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: wrap !important;
+    gap: 0px 6px !important; /* 单词间的微小间隔 */
+    align-items: baseline !important;
+}
+.st-key-word_grid_intensive div.stButton {
+    width: auto !important;
+    flex: 0 0 auto !important;
+}
 .st-key-word_grid_intensive div.stButton > button {
     background-color: transparent !important;
     border: none !important;
     box-shadow: none !important;
-    padding: 0 2px !important;
+    padding: 0 !important;
+    margin: 0 !important;
     min-height: auto !important;
     font-size: 1.3rem !important;
     color: inherit !important;
     line-height: 1.9 !important;
+    text-align: left !important;
+    font-family: inherit !important;
 }
 .st-key-word_grid_intensive div.stButton > button:hover {
     color: #2563eb !important;
-    background-color: #e0e7ff !important;
+    background-color: transparent !important;
+    text-decoration: underline !important;
 }
 </style>
 """, unsafe_allow_html=True)
@@ -563,19 +576,14 @@ elif st.session_state.view == "reading":
 
         # 使用透明流式排版
         with st.container(key="word_grid_intensive"):
-            cols = st.columns(6) # 给 6 列，但 CSS 会自动换行
             for i, w in enumerate(words):
                 clean = re.sub(r"[^\w'-]", "", w, flags=re.UNICODE).lower()
                 is_selected = clean == st.session_state.get("selected_word", "")
-                # 在精读模式下，如果是标点符号，就直接渲染文字，不用按钮
-                if not clean:
-                    with cols[i % 6]:
-                        st.markdown(f"<div style='font-size:1.3rem; line-height:1.9;'>{html.escape(w)}</div>", unsafe_allow_html=True)
-                    continue
-
+                
+                # 标点符号处理：标点可以直接作为按钮，或者跳过渲染（为了连贯直接做成按钮）
                 btn_type = "primary" if is_selected else "secondary"
-                with cols[i % 6]:
-                    if st.button(w, key=f"wd_int_{st.session_state.idx}_{i}", type=btn_type):
+                if st.button(w, key=f"wd_int_{st.session_state.idx}_{i}", type=btn_type):
+                    if clean: # 如果是有效单词才发音
                         st.session_state.selected_word = clean
                         st.session_state.current_word = clean
                         st.session_state.word_index = i
@@ -677,6 +685,17 @@ elif st.session_state.view == "lookup":
 
 # ================= 视图 3：查词详情页 =================
 elif st.session_state.view == "detail":
+    # 强行滚动到页面顶部
+    components.html(
+        """
+        <script>
+            window.parent.scrollTo({top: 0, behavior: 'smooth'});
+        </script>
+        """,
+        height=0,
+        width=0
+    )
+
     back_label = "⬅️ 返回阅读" if st.session_state.last_view == "reading" else "⬅️ 返回"
     st.button(back_label, key="dt_back", on_click=lambda: st.session_state.update(view=st.session_state.last_view))
 
