@@ -12,15 +12,6 @@ from openai import OpenAI
 import streamlit.components.v1 as components
 import extra_streamlit_components as stx
 
-# 重构说明：
-# 1. 阅读页单词使用 for i, w in enumerate(words) + with cols[i % 3]，并通过仅作用于单词容器的 CSS 强制三列。
-# 2. 查词 Prompt 使用 JSON 输出，使用 json.loads/JSONDecoder 解析并容错。
-# 3. 音频按句子、单词、详情、例句分槽保存；components.html 不传不支持的 key 参数。
-# 4. 音标仅在存在时显示，并避免美英音标重复。
-# 5. 非英语跳过 dictionaryapi.dev，使用大模型读音和 gTTS 兜底。
-# 6. 详情页播放器紧跟标题；阅读页进入详情时自动播放一次。
-# 7. 阅读页进度条下方新增靠前的“播放当前整句”按钮。
-
 # ================= 🌟 模型配置区 =================
 MODEL_NAME = "Qwen/Qwen3.8-27B"
 MODEL_FALLBACKS = [
@@ -249,12 +240,32 @@ def render_audio(slot):
     autoplay = bool(player.get("autoplay", False))
     auto_attr = "autoplay" if autoplay else ""
     ts = player.get("ts", 0)
-    # components.html 不支持 key 参数；音频槽仍分别保存，避免播放内容串音。
+    
+    # 增加 JS 强制触发播放，防止被移动端浏览器拦截
+    js_trigger = ""
+    if autoplay:
+        js_trigger = f"""
+        <script>
+            setTimeout(function() {{
+                var aud = document.getElementById("aud_{slot}");
+                if (aud) {{
+                    var playPromise = aud.play();
+                    if (playPromise !== undefined) {{
+                        playPromise.catch(function(error) {{
+                            console.log("Autoplay prevented:", error);
+                        }});
+                    }}
+                }}
+            }}, 100);
+        </script>
+        """
+
     components.html(
         f"""
-        <audio {auto_attr} controls playsinline style="width:100%;">
+        <audio id="aud_{slot}" {auto_attr} controls playsinline style="width:100%;">
             <source src="data:audio/mpeg;base64,{b64}#t={ts}" type="audio/mpeg">
         </audio>
+        {js_trigger}
         """,
         height=65,
     )
@@ -464,14 +475,14 @@ elif st.session_state.view == "reading":
             st.session_state.selected_word = ""
             st.session_state.unlocked_words = set()
             set_audio(make_audio(st.session_state.sentences[st.session_state.idx], lang_code,
-                                 slow=st.session_state.slow_mode), "sentence")
+                                 slow=st.session_state.slow_mode), "sentence", autoplay=True)
             force_save_now(); st.rerun()
 
     sent = st.session_state.sentences[st.session_state.idx]
 
-    # 进度条下方、盲听开关上方的靠前整句播放按钮。
+    # 进度条下方、盲听开关上方的靠前整句播放按钮。补全了 autoplay=True
     if st.button("🔊 播放当前整句", use_container_width=True, type="primary", key="rd_play_current_sentence"):
-        play_audio(make_audio(sent, lang_code, slow=st.session_state.slow_mode), slot="sentence")
+        play_audio(make_audio(sent, lang_code, slow=st.session_state.slow_mode), slot="sentence", autoplay=True)
         st.rerun()
 
     c_slow, c_blind = st.columns(2)
@@ -512,7 +523,8 @@ elif st.session_state.view == "reading":
                         st.session_state.us_audio = download_audio(ph.get("us_audio"))
                         st.session_state.uk_audio = download_audio(ph.get("uk_audio"))
                         st.session_state.word_audio = st.session_state.us_audio or st.session_state.uk_audio or make_audio(clean, lang_code, slow=st.session_state.slow_mode)
-                        play_audio(st.session_state.word_audio, slot="word")
+                        # 补齐 autoplay=True
+                        play_audio(st.session_state.word_audio, slot="word", autoplay=True)
                         st.rerun()
 
     render_audio("sentence")
@@ -533,12 +545,12 @@ elif st.session_state.view == "reading":
         ob1, ob2, ob3 = st.columns(3)
         with ob1:
             if st.button("🔊 美音/默认", use_container_width=True, key=f"rd_us_{wi}"):
-                play_audio(st.session_state.word_audio, slot="word"); st.rerun()
+                play_audio(st.session_state.word_audio, slot="word", autoplay=True); st.rerun()
         with ob2:
             if has_diff_uk:
                 if st.button("🇬🇧 英音", use_container_width=True, key=f"rd_uk_{wi}"):
                     uk_audio = st.session_state.uk_audio or make_audio(sel_word, "en", slow=st.session_state.slow_mode)
-                    play_audio(uk_audio, slot="word"); st.rerun()
+                    play_audio(uk_audio, slot="word", autoplay=True); st.rerun()
         with ob3:
             if st.button("🔍 查看详情", use_container_width=True, type="primary", key=f"rd_d_{wi}"):
                 st.session_state.last_view = "reading"
@@ -550,18 +562,18 @@ elif st.session_state.view == "reading":
     st.divider()
     c1, c2, c3 = st.columns(3)
     if c1.button("🔊 重播整句", use_container_width=True, key="rd_sent_play"):
-        play_audio(make_audio(sent, lang_code, slow=st.session_state.slow_mode), slot="sentence"); st.rerun()
+        play_audio(make_audio(sent, lang_code, slow=st.session_state.slow_mode), slot="sentence", autoplay=True); st.rerun()
     if c2.button("⬅️ 上一句", disabled=(st.session_state.idx == 0), use_container_width=True, key=f"rd_prev_{st.session_state.idx}"):
         st.session_state.idx -= 1
         st.session_state.selected_word = ""; st.session_state.word_index = -1; st.session_state.unlocked_words = set()
         force_save_now()
-        play_audio(make_audio(st.session_state.sentences[st.session_state.idx], lang_code, slow=st.session_state.slow_mode), slot="sentence")
+        play_audio(make_audio(st.session_state.sentences[st.session_state.idx], lang_code, slow=st.session_state.slow_mode), slot="sentence", autoplay=True)
         st.rerun()
     if c3.button("下一句 ▶️", disabled=(st.session_state.idx >= len(st.session_state.sentences) - 1), use_container_width=True, key=f"rd_next_{st.session_state.idx}"):
         st.session_state.idx += 1
         st.session_state.selected_word = ""; st.session_state.word_index = -1; st.session_state.unlocked_words = set()
         force_save_now()
-        play_audio(make_audio(st.session_state.sentences[st.session_state.idx], lang_code, slow=st.session_state.slow_mode), slot="sentence")
+        play_audio(make_audio(st.session_state.sentences[st.session_state.idx], lang_code, slow=st.session_state.slow_mode), slot="sentence", autoplay=True)
         st.rerun()
 
     st.write("---")
@@ -614,7 +626,7 @@ elif st.session_state.view == "detail":
     render_audio("detail")
     if lang_code == "en" and st.session_state.uk_audio and st.session_state.uk_audio != st.session_state.us_audio:
         if st.button("切换听英式发音", key="dt_play_uk"):
-            play_audio(st.session_state.uk_audio, slot="detail"); st.rerun()
+            play_audio(st.session_state.uk_audio, slot="detail", autoplay=True); st.rerun()
 
     st.divider()
 
@@ -691,7 +703,7 @@ elif st.session_state.view == "detail":
                 if translation:
                     st.caption(f"译文：{translation}")
                 if st.button("🔊 朗读此例句", key=f"play_example_{index}"):
-                    play_audio(make_audio(example_text, lang_code, slow=st.session_state.slow_mode), slot="example")
+                    play_audio(make_audio(example_text, lang_code, slow=st.session_state.slow_mode), slot="example", autoplay=True)
                     st.rerun()
             render_audio("example")
         else:
