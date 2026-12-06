@@ -13,12 +13,13 @@ import streamlit.components.v1 as components
 import extra_streamlit_components as stx
 
 # 重构说明：
-# 1. 阅读页单词按钮使用带专属 key 的容器和 CSS Grid，替代 st.columns(3)，手机端保持三列。
-# 2. 查词 Prompt 改为 JSON 输出，使用 json.loads / JSONDecoder 解析，并提供异常容错。
-# 3. 音频按句子、单词、详情、例句分槽保存和渲染，避免播放状态串音。
-# 4. 音标格式化时清除多余斜杠；没有音标时不显示空的“英/美”标签。
-# 5. 非英语跳过 dictionaryapi.dev，使用大模型读音信息和 gTTS 发音兜底。
-# 6. 详情页音频放在单词标题下方；从阅读页进入详情时设置一次自动播放。
+# 1. 阅读页单词使用 for i, w in enumerate(words) + with cols[i % 3]，并通过全局 CSS 强制不换行。
+# 2. 查词 Prompt 使用 JSON 输出，使用 json.loads/JSONDecoder 解析并容错。
+# 3. 音频按句子、单词、详情、例句分槽保存；components.html 不再传 key 参数。
+# 4. 音标仅在存在时显示，并避免美英音标重复。
+# 5. 非英语跳过 dictionaryapi.dev，使用大模型读音和 gTTS兜底。
+# 6. 详情页播放器紧跟标题；阅读页进入详情时自动播放一次。
+# 7. 阅读页进度条下方新增靠前的“播放当前整句”按钮。
 
 # ================= 🌟 模型配置区 =================
 MODEL_NAME = "Qwen/Qwen3.8-27B"
@@ -34,55 +35,18 @@ BASE_URL = "https://api-inference.modelscope.cn/v1"
 st.set_page_config(page_title="智能外语阅读与精听", layout="centered")
 st.markdown("""
 <style>
-.sent-box {
-    font-size: 1.3rem;
-    line-height: 1.9;
-    padding: 4px 0 8px 0;
-    word-break: break-word;
-}
-.sent-box .hl {
-    background-color: #2563eb;
-    color: #ffffff;
-    border-radius: 4px;
-    padding: 0 3px;
-}
-div.stButton > button[kind="primary"] {
-    background-color: #2563eb !important;
-    border-color: #2563eb !important;
-    color: white !important;
-}
-div.stButton > button[kind="primary"]:hover {
-    background-color: #1d4ed8 !important;
-    border-color: #1d4ed8 !important;
-}
-
-/* 阅读页单词网格：固定三列，手机端不会退化为单列。 */
-.st-key-word_grid [data-testid="stVerticalBlock"] {
-    display: grid !important;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 0.45rem;
-    align-items: stretch;
-}
-.st-key-word_grid [data-testid="stVerticalBlock"] > div {
-    min-width: 0;
-    width: 100%;
-}
-.st-key-word_grid div.stButton,
-.st-key-word_grid div.stButton > button {
-    width: 100%;
-    min-width: 0;
-}
-.st-key-word_grid div.stButton > button {
-    min-height: 2.6rem;
-    white-space: normal;
-    overflow-wrap: anywhere;
-    padding-left: 0.25rem;
-    padding-right: 0.25rem;
-}
+.sent-box { font-size: 1.3rem; line-height: 1.9; padding: 4px 0 8px 0; word-break: break-word; }
+.sent-box .hl { background-color: #2563eb; color: #ffffff; border-radius: 4px; padding: 0 3px; }
+div.stButton > button[kind="primary"] { background-color: #2563eb !important; border-color: #2563eb !important; color: white !important; }
+div.stButton > button[kind="primary"]:hover { background-color: #1d4ed8 !important; border-color: #1d4ed8 !important; }
+[data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; }
+[data-testid="stHorizontalBlock"] > div { min-width: 30% !important; width: 30% !important; padding: 0 2px !important; }
+[data-testid="stHorizontalBlock"] div.stButton,
+[data-testid="stHorizontalBlock"] div.stButton > button { width: 100% !important; min-width: 0 !important; }
+[data-testid="stHorizontalBlock"] div.stButton > button { white-space: normal; overflow-wrap: anywhere; min-height: 2.6rem; }
 </style>
 """, unsafe_allow_html=True)
 st.title("🎧 智能外语精听")
-
 
 @st.cache_resource
 def get_client():
@@ -91,49 +55,25 @@ def get_client():
     except Exception:
         return None
 
-
 client = get_client()
 cookie_manager = stx.CookieManager()
-
 LANG_DICT = {"英语 (English)": "en", "日语 (日本語)": "ja", "法语 (Français)": "fr"}
 
 default_states = {
-    "view": "start",
-    "sentences": [],
-    "idx": 0,
-    # 各播放器各自维护音频，不再共用全局 audio_bytes。
+    "view": "start", "sentences": [], "idx": 0,
     "audio_players": {
         "sentence": {"bytes": b"", "ts": 0, "autoplay": False},
         "word": {"bytes": b"", "ts": 0, "autoplay": False},
         "detail": {"bytes": b"", "ts": 0, "autoplay": False},
         "example": {"bytes": b"", "ts": 0, "autoplay": False},
     },
-    "us_audio": b"",
-    "uk_audio": b"",
-    "word_info": "",
-    "word_data": None,
-    "current_word": "",
-    "selected_word": "",
-    "us_phonetic": "",
-    "uk_phonetic": "",
-    "word_audio": b"",
-    "word_index": -1,
-    "is_locked": False,
-    "raw_text": "",
-    "current_lang": "英语 (English)",
-    "model_chain": [],
-    "model_pos": 0,
-    "model_note": "",
-    "degraded_note": "",
-    "_cookie_read": False,
-    "_restored": False,
-    "unlocked_words": set(),
-    "search_word": "",
-    "parse_trans": "",
-    "parse_phon": "",
-    "slow_mode": False,
-    "blind_mode": True,
-    "last_view": "input",
+    "us_audio": b"", "uk_audio": b"", "word_info": "", "word_data": None,
+    "current_word": "", "selected_word": "", "us_phonetic": "", "uk_phonetic": "",
+    "word_audio": b"", "word_index": -1, "is_locked": False, "raw_text": "",
+    "current_lang": "英语 (English)", "model_chain": [], "model_pos": 0,
+    "model_note": "", "degraded_note": "", "_cookie_read": False, "_restored": False,
+    "unlocked_words": set(), "search_word": "", "parse_trans": "", "parse_phon": "",
+    "slow_mode": False, "blind_mode": True, "last_view": "input",
 }
 for k, v in default_states.items():
     if k not in st.session_state:
@@ -154,8 +94,7 @@ def build_chain():
     pref, seen = [], set()
     for m in [MODEL_NAME] + MODEL_FALLBACKS:
         if m and m not in seen:
-            seen.add(m)
-            pref.append(m)
+            seen.add(m); pref.append(m)
     if not models:
         return [MODEL_NAME], "⚠️ 无法获取免费模型清单"
     alive = [m for m in pref if m in models]
@@ -164,11 +103,6 @@ def build_chain():
     if MODEL_NAME not in models:
         return alive, f"⚠️ 自动改用 `{alive[0]}`"
     return alive, ""
-
-def current_model():
-    chain = st.session_state.get("model_chain") or [MODEL_NAME]
-    pos = min(st.session_state.get("model_pos", 0), len(chain) - 1)
-    return chain[pos]
 
 def is_model_missing(low_msg):
     return any(k in low_msg for k in ("404", "model not found", "does not exist", "no such model"))
@@ -206,18 +140,14 @@ def ask_model(prompt, max_tokens=3000, temperature=0.1):
             if is_model_missing(msg.lower()):
                 st.session_state["model_pos"] = pos + 1
                 if pos + 1 < len(chain):
-                    st.session_state["degraded_note"] = (
-                        f"`{model}` 已不可用，自动切到 `{chain[pos + 1]}`。"
-                    )
+                    st.session_state["degraded_note"] = f"`{model}` 已不可用，自动切到 `{chain[pos + 1]}`。"
                 continue
             return None, last_err
         st.session_state["model_pos"] = pos
         try:
             choice = resp.choices[0]
             text = (choice.message.content or "").strip()
-            if text:
-                return text, None
-            return None, "空内容。"
+            return (text, None) if text else (None, "空内容。")
         except Exception as e:
             return None, f"解析返回失败：{e}"
     return None, f"全部备选不可用，最后错误：{last_err}"
@@ -251,38 +181,26 @@ def split_sentences(text):
     return [p.strip() for p in parts if p.strip()]
 
 def get_clean_phonetics(word, lang_code="en"):
-    """仅英语访问 dictionaryapi.dev；其他语言返回空音标和空词典音频。"""
     res = {"us_text": "", "uk_text": "", "us_audio": "", "uk_audio": ""}
     if lang_code != "en" or not word:
         return res
-
     try:
         safe_word = requests.utils.quote(word, safe="")
-        r = requests.get(
-            f"https://api.dictionaryapi.dev/api/v2/entries/en/{safe_word}",
-            timeout=4,
-        )
+        r = requests.get(f"https://api.dictionaryapi.dev/api/v2/entries/en/{safe_word}", timeout=4)
         if r.status_code != 200:
             return res
-
         data = r.json()
         if not isinstance(data, list) or not data:
             return res
-
         phonetics = data[0].get("phonetics", []) or []
         for p in phonetics:
             audio_url = (p.get("audio") or "").lower()
             text = (p.get("text") or "").strip().strip("/")
             original_audio = p.get("audio", "") or ""
-
             if "-us.mp3" in audio_url and not res["us_audio"]:
-                res["us_text"] = text
-                res["us_audio"] = original_audio
+                res["us_text"], res["us_audio"] = text, original_audio
             elif "-uk.mp3" in audio_url and not res["uk_audio"]:
-                res["uk_text"] = text
-                res["uk_audio"] = original_audio
-
-        # 若没有带地区标记的音频，尽量取第一个可用音标/音频。
+                res["uk_text"], res["uk_audio"] = text, original_audio
         for p in phonetics:
             text = (p.get("text") or "").strip().strip("/")
             audio_url = p.get("audio", "") or ""
@@ -293,19 +211,15 @@ def get_clean_phonetics(word, lang_code="en"):
             if res["us_text"] and res["us_audio"]:
                 break
     except Exception:
-        # 词典 API 不可用时静默降级到 gTTS，不让页面报错。
         pass
-
     return res
 
 def clean_phonetic(value):
     return (value or "").strip().strip("/").strip()
 
 def format_phonetics(us_text, uk_text):
-    """只显示实际存在的音标；音标相同则不重复并列显示。"""
     us_text = clean_phonetic(us_text)
     uk_text = clean_phonetic(uk_text)
-
     if us_text and uk_text and us_text != uk_text:
         return f"美 /{us_text}/　英 /{uk_text}/"
     if us_text:
@@ -318,12 +232,7 @@ def set_audio(audio, slot, autoplay=False):
     players = st.session_state.get("audio_players", {})
     if slot not in players:
         players[slot] = {"bytes": b"", "ts": 0, "autoplay": False}
-
-    players[slot] = {
-        "bytes": audio or b"",
-        "ts": time.time_ns(),
-        "autoplay": bool(autoplay),
-    }
+    players[slot] = {"bytes": audio or b"", "ts": time.time_ns(), "autoplay": bool(autoplay)}
     st.session_state.audio_players = players
 
 def play_audio(audio, slot="word", autoplay=False):
@@ -335,13 +244,12 @@ def render_audio(slot):
     audio = player.get("bytes", b"")
     if not audio:
         return
-
     b64 = base64.b64encode(audio).decode("utf-8")
     autoplay = bool(player.get("autoplay", False))
     auto_attr = "autoplay" if autoplay else ""
     ts = player.get("ts", 0)
 
-    # 每种播放用途均有独立的 Streamlit 组件 key 和独立音频数据。
+    # 修复：components.html 不支持 key 参数。
     components.html(
         f"""
         <audio {auto_attr} controls playsinline style="width:100%;">
@@ -349,10 +257,8 @@ def render_audio(slot):
         </audio>
         """,
         height=65,
-        key=f"audio_{slot}_{ts}",
     )
 
-    # 自动播放只应用于本次渲染，后续 rerun 不重复触发。
     if autoplay:
         players[slot]["autoplay"] = False
         st.session_state.audio_players = players
@@ -360,50 +266,38 @@ def render_audio(slot):
 def sentence_html(sent, selected):
     if not selected:
         return f"<div class='sent-box'>{html.escape(sent)}</div>"
-
     out = []
-    tokens = re.split(r"(\s+)", sent)
-    for tok in tokens:
+    for tok in re.split(r"(\s+)", sent):
         if not tok:
             continue
         if tok.isspace():
             out.append(tok)
             continue
         clean = re.sub(r"[^\w'-]", "", tok).lower()
-        if clean and clean == selected:
-            out.append(f"<span class='hl'>{html.escape(tok)}</span>")
-        else:
-            out.append(html.escape(tok))
+        out.append(f"<span class='hl'>{html.escape(tok)}</span>" if clean and clean == selected else html.escape(tok))
     return f"<div class='sent-box'>{''.join(out)}</div>"
 
 def parse_json_object(text):
-    """解析模型返回的 JSON；兼容 Markdown 代码围栏和 JSON 前后说明文字。"""
     if not text or not text.strip():
         raise ValueError("模型没有返回内容")
-
-    content = text.strip()
-    content = re.sub(r"^\s*```(?:json)?\s*", "", content, flags=re.IGNORECASE)
+    content = re.sub(r"^\s*```(?:json)?\s*", "", text.strip(), flags=re.IGNORECASE)
     content = re.sub(r"\s*```\s*$", "", content)
-
     try:
         parsed = json.loads(content)
         if isinstance(parsed, dict):
             return parsed
     except json.JSONDecodeError:
         pass
-
-    # 如果模型在 JSON 前后附带了说明文字，从第一个有效对象开始尝试解码。
     decoder = json.JSONDecoder()
     for index, char in enumerate(content):
         if char != "{":
             continue
         try:
-            parsed, _end = decoder.raw_decode(content[index:])
+            parsed, _ = decoder.raw_decode(content[index:])
             if isinstance(parsed, dict):
                 return parsed
         except json.JSONDecodeError:
             continue
-
     raise ValueError("模型返回内容不是有效的 JSON 对象")
 
 def make_word_prompt(lang_code, context_str):
@@ -413,21 +307,14 @@ def make_word_prompt(lang_code, context_str):
         "in_context": "文中释义，注明词性，字符串",
         "other_meanings": "其他常见释义，字符串或字符串数组",
         "forms": ["常见变形词，字符串数组；没有则为空数组"],
-        "examples": [
-            {
-                "text": "目标语言例句",
-                "translation": "该例句的中文翻译",
-            }
-        ],
+        "examples": [{"text": "目标语言例句", "translation": "该例句的中文翻译"}],
     }
-
     language_name = {"en": "英语", "ja": "日语", "fr": "法语"}.get(lang_code, "外语")
     pronunciation_note = {
         "en": "英语 pronunciation 字段留空；英语音标由词典 API 提供。",
         "ja": "pronunciation 字段提供假名读音；汉字词必须标出平假名。",
         "fr": "pronunciation 字段提供 IPA 国际音标。",
     }.get(lang_code, "")
-
     return f"""你是精通{language_name}的语言教师。{context_str}
 请只输出一个合法 JSON 对象，不要 Markdown 代码围栏，不要在 JSON 前后添加说明。
 严格使用以下字段和数据类型：
@@ -442,20 +329,13 @@ def make_word_prompt(lang_code, context_str):
 - 只返回 JSON，不要添加其他字段。"""
 
 def prepare_word(word, autoplay=False):
-    """准备词典音标和详情播放器音频；非英语自动走 gTTS。"""
     word = (word or "").strip()
     ph = get_clean_phonetics(word, lang_code)
-
     st.session_state.us_phonetic = clean_phonetic(ph.get("us_text"))
     st.session_state.uk_phonetic = clean_phonetic(ph.get("uk_text"))
     st.session_state.us_audio = download_audio(ph.get("us_audio"))
     st.session_state.uk_audio = download_audio(ph.get("uk_audio"))
-
-    default_audio = (
-        st.session_state.us_audio
-        or st.session_state.uk_audio
-        or make_audio(word, lang_code, slow=st.session_state.slow_mode)
-    )
+    default_audio = st.session_state.us_audio or st.session_state.uk_audio or make_audio(word, lang_code, slow=st.session_state.slow_mode)
     st.session_state.word_audio = default_audio
     set_audio(default_audio, "detail", autoplay=autoplay)
 
@@ -463,7 +343,7 @@ def normalize_text_list(value):
     if value is None:
         return []
     if isinstance(value, str):
-        value = [value]
+        return [value.strip()] if value.strip() else []
     if not isinstance(value, list):
         return []
     return [str(item).strip() for item in value if str(item).strip()]
@@ -516,8 +396,10 @@ if st.session_state.view != "start":
             search_in = st.text_input(f"搜索{lang_name}单词", key="sb_search_input")
             if st.form_submit_button("🔍 搜索", use_container_width=True) and search_in.strip():
                 clean_search = search_in.strip().lower()
-                st.session_state.selected_word, st.session_state.current_word = clean_search, clean_search
-                st.session_state.word_index, st.session_state.word_info = -1, ""
+                st.session_state.selected_word = clean_search
+                st.session_state.current_word = clean_search
+                st.session_state.word_index = -1
+                st.session_state.word_info = ""
                 st.session_state.word_data = None
                 prepare_word(clean_search, autoplay=False)
                 st.session_state.last_view = st.session_state.view
@@ -539,16 +421,12 @@ elif st.session_state.view == "input":
     st.success(f"当前语言：{st.session_state.current_lang}")
     c1, c2 = st.columns([1, 1])
     if c1.button("🔄 切换语言", use_container_width=True):
-        st.session_state.view = "start"
-        st.rerun()
+        st.session_state.view = "start"; st.rerun()
     if c2.button("🔍 独立查词", use_container_width=True):
-        st.session_state.last_view = "input"
-        st.session_state.view = "lookup"
-        st.rerun()
+        st.session_state.last_view = "input"; st.session_state.view = "lookup"; st.rerun()
 
     raw_text = st.text_area("粘贴外语文本", height=200, value=st.session_state.raw_text)
     st.session_state.raw_text = raw_text
-
     if st.button("开始逐句精听", use_container_width=True, type="primary", key="in_start"):
         sents = split_sentences(raw_text)
         if sents:
@@ -558,43 +436,21 @@ elif st.session_state.view == "input":
             st.session_state.selected_word = ""
             st.session_state.word_index = -1
             st.session_state.unlocked_words = set()
-            set_audio(
-                make_audio(sents[0], lang_code, slow=st.session_state.slow_mode),
-                "sentence",
-                autoplay=False,
-            )
-            force_save_now()
-            st.rerun()
+            set_audio(make_audio(sents[0], lang_code, slow=st.session_state.slow_mode), "sentence", autoplay=False)
+            force_save_now(); st.rerun()
         else:
             st.warning("请先输入要精听的外语文本。")
 
 # ================= 视图 2：阅读页（精听页） =================
 elif st.session_state.view == "reading":
     if not st.session_state.sentences:
-        st.session_state.view = "input"
-        st.rerun()
+        st.session_state.view = "input"; st.rerun()
 
     col_back, col_lookup = st.columns([1, 1])
     if col_back.button("⬅️ 导入", use_container_width=True, key="rd_back"):
-        st.session_state.view = "input"
-        st.session_state.selected_word = ""
-        st.rerun()
+        st.session_state.view = "input"; st.session_state.selected_word = ""; st.rerun()
     if col_lookup.button("🔍 查词", use_container_width=True):
-        st.session_state.last_view = "reading"
-        st.session_state.view = "lookup"
-        st.rerun()
-
-    c_slow, c_blind = st.columns(2)
-    st.session_state.slow_mode = c_slow.toggle(
-        "🐢 慢速朗读",
-        value=st.session_state.slow_mode,
-        key="rd_slow",
-    )
-    st.session_state.blind_mode = c_blind.toggle(
-        "🧩 遮挡单词(盲听)",
-        value=st.session_state.blind_mode,
-        key="rd_blind",
-    )
+        st.session_state.last_view = "reading"; st.session_state.view = "lookup"; st.rerun()
 
     total_sents = len(st.session_state.sentences)
     col_prog, col_jump = st.columns([2, 1])
@@ -602,63 +458,44 @@ elif st.session_state.view == "reading":
         st.progress((st.session_state.idx + 1) / total_sents)
         st.caption(f"第 {st.session_state.idx + 1} / {total_sents} 句")
     with col_jump:
-        jump_idx = st.number_input(
-            "跳转到",
-            min_value=1,
-            max_value=total_sents,
-            value=st.session_state.idx + 1,
-            step=1,
-            label_visibility="collapsed",
-        )
+        jump_idx = st.number_input("跳转到", min_value=1, max_value=total_sents,
+                                   value=st.session_state.idx + 1, step=1, label_visibility="collapsed")
         if jump_idx != st.session_state.idx + 1:
             st.session_state.idx = jump_idx - 1
             st.session_state.selected_word = ""
             st.session_state.unlocked_words = set()
-            set_audio(
-                make_audio(
-                    st.session_state.sentences[st.session_state.idx],
-                    lang_code,
-                    slow=st.session_state.slow_mode,
-                ),
-                "sentence",
-                autoplay=False,
-            )
-            force_save_now()
-            st.rerun()
+            set_audio(make_audio(st.session_state.sentences[st.session_state.idx], lang_code,
+                                 slow=st.session_state.slow_mode), "sentence")
+            force_save_now(); st.rerun()
 
     sent = st.session_state.sentences[st.session_state.idx]
 
-    # 盲听业务逻辑保持不变。
+    # 靠前整句播放按钮：进度条下方，盲听开关上方。
+    if st.button("🔊 播放当前整句", use_container_width=True, type="primary", key="rd_play_current_sentence"):
+        play_audio(make_audio(sent, lang_code, slow=st.session_state.slow_mode), slot="sentence")
+        st.rerun()
+
+    c_slow, c_blind = st.columns(2)
+    st.session_state.slow_mode = c_slow.toggle("🐢 慢速朗读", value=st.session_state.slow_mode, key="rd_slow")
+    st.session_state.blind_mode = c_blind.toggle("🧩 遮挡单词(盲听)", value=st.session_state.blind_mode, key="rd_blind")
+
     if st.session_state.blind_mode:
-        st.markdown(
-            "<div style='color:#999; font-style:italic; padding: 10px 0;'>"
-            "🙈 已开启盲听，请点击下方白块</div>",
-            unsafe_allow_html=True,
-        )
+        st.markdown("<div style='color:#999; font-style:italic; padding: 10px 0;'>🙈 已开启盲听，请点击下方白块</div>", unsafe_allow_html=True)
     else:
-        st.markdown(
-            sentence_html(sent, st.session_state.get("selected_word", "")),
-            unsafe_allow_html=True,
-        )
+        st.markdown(sentence_html(sent, st.session_state.get("selected_word", "")), unsafe_allow_html=True)
 
-    # 阅读页单词按钮使用专属 CSS Grid 容器，替代 st.columns(3)。
     words = re.findall(r"[\w'-]+[.,!?;:]*", sent, flags=re.UNICODE)
-    with st.container(key="word_grid"):
-        for i, w in enumerate(words):
-            clean = re.sub(r"[^\w'-]", "", w, flags=re.UNICODE).lower()
-            is_selected = clean == st.session_state.get("selected_word", "")
-            is_unlocked = i in st.session_state.unlocked_words
+    cols = st.columns(3)
+    for i, w in enumerate(words):
+        clean = re.sub(r"[^\w'-]", "", w, flags=re.UNICODE).lower()
+        is_selected = clean == st.session_state.get("selected_word", "")
+        is_unlocked = i in st.session_state.unlocked_words
+        show_word = (not st.session_state.blind_mode) or is_unlocked
+        btn_label = w if show_word else "⬜"
+        btn_type = "primary" if is_selected else "secondary"
 
-            show_word = (not st.session_state.blind_mode) or is_unlocked
-            btn_label = w if show_word else "⬜"
-            btn_type = "primary" if is_selected else "secondary"
-
-            if st.button(
-                btn_label,
-                key=f"wd_{st.session_state.idx}_{i}",
-                use_container_width=True,
-                type=btn_type,
-            ):
+        with cols[i % 3]:
+            if st.button(btn_label, key=f"wd_{st.session_state.idx}_{i}", use_container_width=True, type=btn_type):
                 if not show_word:
                     st.session_state.unlocked_words.add(i)
                     st.rerun()
@@ -668,152 +505,76 @@ elif st.session_state.view == "reading":
                     st.session_state.word_index = i
                     st.session_state.word_info = ""
                     st.session_state.word_data = None
-
                     ph = get_clean_phonetics(clean, lang_code)
                     st.session_state.us_phonetic = clean_phonetic(ph.get("us_text"))
                     st.session_state.uk_phonetic = clean_phonetic(ph.get("uk_text"))
                     st.session_state.us_audio = download_audio(ph.get("us_audio"))
                     st.session_state.uk_audio = download_audio(ph.get("uk_audio"))
-                    st.session_state.word_audio = (
-                        st.session_state.us_audio
-                        or st.session_state.uk_audio
-                        or make_audio(clean, lang_code, slow=st.session_state.slow_mode)
-                    )
+                    st.session_state.word_audio = st.session_state.us_audio or st.session_state.uk_audio or make_audio(clean, lang_code, slow=st.session_state.slow_mode)
                     play_audio(st.session_state.word_audio, slot="word")
                     st.rerun()
 
-    # 句子播放器与单词播放器使用不同音频槽。
     render_audio("sentence")
 
     if st.session_state.get("selected_word"):
         sel_word = st.session_state.selected_word
         wi = st.session_state.get("word_index", -1)
-        phonetic_line = format_phonetics(
-            st.session_state.us_phonetic,
-            st.session_state.uk_phonetic,
-        )
-
+        phonetic_line = format_phonetics(st.session_state.us_phonetic, st.session_state.uk_phonetic)
         if phonetic_line:
-            st.markdown(
-                f"**已选：{html.escape(sel_word)}** "
-                f"<span style='color:#666;font-size:0.9rem;'>"
-                f"{html.escape(phonetic_line)}</span>",
-                unsafe_allow_html=True,
-            )
+            st.markdown(f"**已选：{html.escape(sel_word)}** <span style='color:#666;font-size:0.9rem;'>{html.escape(phonetic_line)}</span>", unsafe_allow_html=True)
         else:
             st.markdown(f"**已选：{html.escape(sel_word)}**")
-
         render_audio("word")
 
-        has_diff_uk = bool(
-            st.session_state.uk_audio
-            and st.session_state.uk_audio != st.session_state.us_audio
-        ) or bool(
-            st.session_state.uk_phonetic
-            and st.session_state.us_phonetic
-            and st.session_state.uk_phonetic != st.session_state.us_phonetic
+        has_diff_uk = bool(st.session_state.uk_audio and st.session_state.uk_audio != st.session_state.us_audio) or bool(
+            st.session_state.uk_phonetic and st.session_state.us_phonetic and st.session_state.uk_phonetic != st.session_state.us_phonetic
         )
-
         ob1, ob2, ob3 = st.columns(3)
         with ob1:
-            if st.button(
-                "🔊 美音/默认",
-                use_container_width=True,
-                key=f"rd_us_{wi}",
-            ):
-                play_audio(st.session_state.word_audio, slot="word")
-                st.rerun()
+            if st.button("🔊 美音/默认", use_container_width=True, key=f"rd_us_{wi}"):
+                play_audio(st.session_state.word_audio, slot="word"); st.rerun()
         with ob2:
             if has_diff_uk:
                 if st.button("🇬🇧 英音", use_container_width=True, key=f"rd_uk_{wi}"):
-                    uk_audio = (
-                        st.session_state.uk_audio
-                        or make_audio(sel_word, "en", slow=st.session_state.slow_mode)
-                    )
-                    play_audio(uk_audio, slot="word")
-                    st.rerun()
+                    uk_audio = st.session_state.uk_audio or make_audio(sel_word, "en", slow=st.session_state.slow_mode)
+                    play_audio(uk_audio, slot="word"); st.rerun()
         with ob3:
-            if st.button(
-                "🔍 查看详情",
-                use_container_width=True,
-                type="primary",
-                key=f"rd_d_{wi}",
-            ):
+            if st.button("🔍 查看详情", use_container_width=True, type="primary", key=f"rd_d_{wi}"):
                 st.session_state.last_view = "reading"
                 st.session_state.word_info = ""
                 st.session_state.word_data = None
                 prepare_word(sel_word, autoplay=True)
-                st.session_state.view = "detail"
-                st.rerun()
+                st.session_state.view = "detail"; st.rerun()
 
     st.divider()
-
     c1, c2, c3 = st.columns(3)
     if c1.button("🔊 重播整句", use_container_width=True, key="rd_sent_play"):
-        play_audio(
-            make_audio(sent, lang_code, slow=st.session_state.slow_mode),
-            slot="sentence",
-        )
-        st.rerun()
-    if c2.button(
-        "⬅️ 上一句",
-        disabled=(st.session_state.idx == 0),
-        use_container_width=True,
-        key=f"rd_prev_{st.session_state.idx}",
-    ):
+        play_audio(make_audio(sent, lang_code, slow=st.session_state.slow_mode), slot="sentence"); st.rerun()
+    if c2.button("⬅️ 上一句", disabled=(st.session_state.idx == 0), use_container_width=True, key=f"rd_prev_{st.session_state.idx}"):
         st.session_state.idx -= 1
-        st.session_state.selected_word = ""
-        st.session_state.word_index = -1
-        st.session_state.unlocked_words = set()
+        st.session_state.selected_word = ""; st.session_state.word_index = -1; st.session_state.unlocked_words = set()
         force_save_now()
-        play_audio(
-            make_audio(
-                st.session_state.sentences[st.session_state.idx],
-                lang_code,
-                slow=st.session_state.slow_mode,
-            ),
-            slot="sentence",
-        )
+        play_audio(make_audio(st.session_state.sentences[st.session_state.idx], lang_code, slow=st.session_state.slow_mode), slot="sentence")
         st.rerun()
-    if c3.button(
-        "下一句 ▶️",
-        disabled=(st.session_state.idx >= len(st.session_state.sentences) - 1),
-        use_container_width=True,
-        key=f"rd_next_{st.session_state.idx}",
-    ):
+    if c3.button("下一句 ▶️", disabled=(st.session_state.idx >= len(st.session_state.sentences) - 1), use_container_width=True, key=f"rd_next_{st.session_state.idx}"):
         st.session_state.idx += 1
-        st.session_state.selected_word = ""
-        st.session_state.word_index = -1
-        st.session_state.unlocked_words = set()
+        st.session_state.selected_word = ""; st.session_state.word_index = -1; st.session_state.unlocked_words = set()
         force_save_now()
-        play_audio(
-            make_audio(
-                st.session_state.sentences[st.session_state.idx],
-                lang_code,
-                slow=st.session_state.slow_mode,
-            ),
-            slot="sentence",
-        )
+        play_audio(make_audio(st.session_state.sentences[st.session_state.idx], lang_code, slow=st.session_state.slow_mode), slot="sentence")
         st.rerun()
 
     st.write("---")
     st_col1, st_col2 = st.columns(2)
-    if st_col1.button("🌐 句子翻译", use_container_width=True):
-        if client:
-            with st.spinner("翻译中..."):
-                prompt = f"将以下{lang_name}句子翻译为中文，只输出翻译结果：'{sent}'"
-                text, err = ask_model(prompt, max_tokens=1000)
-                st.session_state.parse_trans = text if text else f"错误：{err}"
-    if st_col2.button("🗣️ 读法解析", use_container_width=True):
-        if client:
-            with st.spinner("分析中..."):
-                prompt = (
-                    f"请分析{lang_name}句子：'{sent}'。"
-                    "只输出：1. 发音/语调技巧 2. 意群停顿。极简，不要废话。"
-                )
-                text, err = ask_model(prompt, max_tokens=1500)
-                st.session_state.parse_phon = text if text else f"错误：{err}"
-
+    if st_col1.button("🌐 句子翻译", use_container_width=True) and client:
+        with st.spinner("翻译中..."):
+            prompt = f"将以下{lang_name}句子翻译为中文，只输出翻译结果：'{sent}'"
+            text, err = ask_model(prompt, max_tokens=1000)
+            st.session_state.parse_trans = text if text else f"错误：{err}"
+    if st_col2.button("🗣️ 读法解析", use_container_width=True) and client:
+        with st.spinner("分析中..."):
+            prompt = f"请分析{lang_name}句子：'{sent}'。只输出：1. 发音/语调技巧 2. 意群停顿。极简，不要废话。"
+            text, err = ask_model(prompt, max_tokens=1500)
+            st.session_state.parse_phon = text if text else f"错误：{err}"
     if st.session_state.parse_trans:
         st.success(f"**翻译：** {st.session_state.parse_trans}")
     if st.session_state.parse_phon:
@@ -821,11 +582,7 @@ elif st.session_state.view == "reading":
 
 # ================= 视图：独立查词页面 =================
 elif st.session_state.view == "lookup":
-    st.button(
-        "⬅️ 返回",
-        key="lk_back",
-        on_click=lambda: st.session_state.update(view=st.session_state.last_view),
-    )
+    st.button("⬅️ 返回", key="lk_back", on_click=lambda: st.session_state.update(view=st.session_state.last_view))
     st.subheader(f"🔍 {lang_name}单词查询")
     with st.form("lookup_form"):
         lookup_word = st.text_input("输入你要查询的单词")
@@ -839,78 +596,45 @@ elif st.session_state.view == "lookup":
             st.session_state.word_data = None
             prepare_word(clean_search, autoplay=False)
             st.session_state.last_view = "lookup"
-            st.session_state.view = "detail"
-            st.rerun()
+            st.session_state.view = "detail"; st.rerun()
 
 # ================= 视图 3：查词详情页 =================
 elif st.session_state.view == "detail":
     back_label = "⬅️ 返回阅读" if st.session_state.last_view == "reading" else "⬅️ 返回"
-    st.button(
-        back_label,
-        key="dt_back",
-        on_click=lambda: st.session_state.update(view=st.session_state.last_view),
-    )
+    st.button(back_label, key="dt_back", on_click=lambda: st.session_state.update(view=st.session_state.last_view))
 
     word = st.session_state.current_word or st.session_state.selected_word
-    phonetic_line = format_phonetics(
-        st.session_state.us_phonetic,
-        st.session_state.uk_phonetic,
-    )
-
+    phonetic_line = format_phonetics(st.session_state.us_phonetic, st.session_state.uk_phonetic)
     title_html = f"## {html.escape(word)}"
     if phonetic_line:
-        title_html += (
-            f" <span style='font-size:18px;color:gray;'>"
-            f"{html.escape(phonetic_line)}</span>"
-        )
+        title_html += f" <span style='font-size:18px;color:gray;'>{html.escape(phonetic_line)}</span>"
     st.markdown(title_html, unsafe_allow_html=True)
 
-    # 播放器紧跟单词标题；从阅读页进入时，detail 音频 autoplay=True 一次。
     render_audio("detail")
-
-    if (
-        lang_code == "en"
-        and st.session_state.uk_audio
-        and st.session_state.uk_audio != st.session_state.us_audio
-    ):
+    if lang_code == "en" and st.session_state.uk_audio and st.session_state.uk_audio != st.session_state.us_audio:
         if st.button("切换听英式发音", key="dt_play_uk"):
-            play_audio(st.session_state.uk_audio, slot="detail")
-            st.rerun()
+            play_audio(st.session_state.uk_audio, slot="detail"); st.rerun()
 
     st.divider()
 
     if st.session_state.word_data is None and not st.session_state.word_info:
         if client:
             with st.spinner("AI 正在结合语境分析..."):
-                sent = (
-                    st.session_state.sentences[st.session_state.idx]
-                    if st.session_state.sentences
-                    and 0 <= st.session_state.idx < len(st.session_state.sentences)
-                    else ""
-                )
-                context_str = (
-                    f"用户在句子 '{sent}' 中点击了 '{word}'。"
-                    if sent
-                    else f"用户查询了单词 '{word}'。"
-                )
-
+                sent = st.session_state.sentences[st.session_state.idx] if st.session_state.sentences and 0 <= st.session_state.idx < len(st.session_state.sentences) else ""
+                context_str = f"用户在句子 '{sent}' 中点击了 '{word}'。" if sent else f"用户查询了单词 '{word}'。"
                 prompt = make_word_prompt(lang_code, context_str)
                 text, err = ask_model(prompt, max_tokens=3000, temperature=0.1)
-
                 if text:
                     try:
                         st.session_state.word_data = parse_json_object(text)
                     except (ValueError, TypeError) as e:
-                        st.session_state.word_info = (
-                            f"词条解析失败：{e}\n\n模型原始返回：\n{text}"
-                        )
+                        st.session_state.word_info = f"词条解析失败：{e}\n\n模型原始返回：\n{text}"
                 else:
                     st.session_state.word_info = f"查询失败：{err}"
         else:
             st.session_state.word_info = "未配置 API_KEY。"
 
     data = st.session_state.word_data
-
     if isinstance(data, dict):
         lemma = str(data.get("lemma") or word).strip()
         in_context = str(data.get("in_context") or "").strip()
@@ -922,30 +646,21 @@ elif st.session_state.view == "detail":
         if lang_code in ("ja", "fr") and pronunciation:
             pronunciation_label = "假名读音" if lang_code == "ja" else "IPA"
             st.markdown(f"**{pronunciation_label}：** {pronunciation}")
-
         st.markdown(f"**原形：** {lemma}")
         if in_context:
             st.markdown(f"**文中释义：** {in_context}")
-
         if other_meanings:
             st.markdown("**其他释义：**")
             for meaning in other_meanings:
                 st.write(f"- {meaning}")
 
         st.markdown("### 常见变形")
-        valid_forms = [
-            form for form in forms
-            if form.strip().lower() not in {"无", "none", "n/a", lemma.lower()}
-        ]
+        valid_forms = [form for form in forms if form.strip().lower() not in {"无", "none", "n/a", lemma.lower()}]
         if valid_forms:
             form_cols = st.columns(3)
             for idx_def, form in enumerate(valid_forms):
                 with form_cols[idx_def % 3]:
-                    if st.button(
-                        form,
-                        key=f"def_{uuid.uuid5(uuid.NAMESPACE_URL, word).hex}_{idx_def}",
-                        use_container_width=True,
-                    ):
+                    if st.button(form, key=f"def_{uuid.uuid5(uuid.NAMESPACE_URL, word).hex}_{idx_def}", use_container_width=True):
                         new_word = form.strip()
                         st.session_state.current_word = new_word
                         st.session_state.selected_word = new_word.lower()
@@ -974,19 +689,9 @@ elif st.session_state.view == "detail":
                 st.write(example_text)
                 if translation:
                     st.caption(f"译文：{translation}")
-
                 if st.button("🔊 朗读此例句", key=f"play_example_{index}"):
-                    play_audio(
-                        make_audio(
-                            example_text,
-                            lang_code,
-                            slow=st.session_state.slow_mode,
-                        ),
-                        slot="example",
-                    )
+                    play_audio(make_audio(example_text, lang_code, slow=st.session_state.slow_mode), slot="example")
                     st.rerun()
-
-            # 例句播放器与详情单词播放器独立。
             render_audio("example")
         else:
             st.caption("暂无例句")
