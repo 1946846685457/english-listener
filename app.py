@@ -59,7 +59,7 @@ cookie_manager = stx.CookieManager()
 LANG_DICT = {"英语 (English)": "en", "日语 (日本語)": "ja", "法语 (Français)": "fr"}
  
 default_states = {
-    "view": "start", # start -> input -> reading -> detail -> lookup
+    "view": "start", 
     "sentences": [], "idx": 0,
     "audio_bytes": b"", "audio_ts": 0, "autoplay": False,
     "us_audio": b"", "uk_audio": b"",
@@ -262,13 +262,9 @@ if st.session_state.view != "start":
                 ph = get_clean_phonetics(clean_search, lang_code)
                 st.session_state.us_phonetic, st.session_state.uk_phonetic = ph["us_text"], ph["uk_text"]
                 st.session_state.us_audio, st.session_state.uk_audio = download_audio(ph["us_audio"]), download_audio(ph["uk_audio"])
-                st.session_state["word_audio"] = st.session_state.us_audio if st.session_state.us_audio else make_audio(clean_search, lang_code)
                 st.session_state.last_view = st.session_state.view
                 st.session_state.view = "detail"
                 st.rerun()
-
-        st.divider()
-        st.info("去掉了生词本，专注于精听。")
 
 # ================= 视图 0：初始语言选择页 =================
 if st.session_state.view == "start":
@@ -341,13 +337,13 @@ elif st.session_state.view == "reading":
 
     sent = st.session_state.sentences[st.session_state.idx]
  
-    # 盲听逻辑：关闭盲听显示原文，开启盲听隐藏原文
+    # 盲听逻辑
     if st.session_state.blind_mode:
         st.markdown("<div style='color:#999; font-style:italic; padding: 10px 0;'>🙈 已开启盲听，请点击下方白块</div>", unsafe_allow_html=True)
     else:
         st.markdown(sentence_html(sent, st.session_state.get("selected_word", "")), unsafe_allow_html=True)
  
-    # 单词方块区（强制3列）
+    # 单词方块区
     words = re.findall(r"[\w'-]+[.,!?;:]*", sent)
     cols = st.columns(3) 
     for i, w in enumerate(words):
@@ -373,7 +369,6 @@ elif st.session_state.view == "reading":
                     st.session_state.us_audio, st.session_state.uk_audio = download_audio(ph["us_audio"]), download_audio(ph["uk_audio"])
                     st.session_state["word_audio"] = st.session_state.us_audio if st.session_state.us_audio else make_audio(clean, lang_code, slow=st.session_state.slow_mode)
                     
-                    # 点击立刻发声
                     set_audio(st.session_state["word_audio"])
                     st.rerun()
  
@@ -385,35 +380,31 @@ elif st.session_state.view == "reading":
         us_p = f"/{st.session_state.us_phonetic}/" if st.session_state.us_phonetic else ""
         uk_p = f"/{st.session_state.uk_phonetic}/" if st.session_state.uk_phonetic else ""
         
-        # 只有音标不同才同时显示
-        if us_p and uk_p and us_p != uk_p:
-            ph_line = f"美 {us_p}  英 {uk_p}"
-        elif us_p:
-            ph_line = f"美 {us_p}"
-        elif uk_p:
-            ph_line = f"英 {uk_p}"
-        else:
-            ph_line = ""
+        if us_p and uk_p and us_p != uk_p: ph_line = f"美 {us_p}  英 {uk_p}"
+        elif us_p: ph_line = f"美 {us_p}"
+        elif uk_p: ph_line = f"英 {uk_p}"
+        else: ph_line = ""
             
         if ph_line: 
             st.markdown(f"**已选：{html.escape(sel_word)}** <span style='color:#666;font-size:0.9rem;'>{ph_line}</span>", unsafe_allow_html=True)
         else: 
             st.markdown(f"**已选：{html.escape(sel_word)}**")
         
-        # 只有存在不同的英式音频/音标时，才显示英音按钮
         has_diff_uk = bool((st.session_state.uk_audio and st.session_state.uk_audio != st.session_state.us_audio) or (uk_p and uk_p != us_p))
 
-        if has_diff_uk:
-            ob1, ob2, ob3 = st.columns(3)
-            if ob1.button("🔊 美音", use_container_width=True, key=f"rd_us_{wi}"): play_audio(st.session_state.get("word_audio"))
-            if ob2.button("🇬🇧 英音", use_container_width=True, key=f"rd_uk_{wi}"): play_audio(st.session_state.uk_audio if st.session_state.uk_audio else make_audio(sel_word, "en", slow=st.session_state.slow_mode))
-            if ob3.button("🔍 查看详情", use_container_width=True, type="primary", key=f"rd_d_{wi}"):
-                st.session_state.last_view = "reading"
-                st.session_state.view = "detail"; st.rerun()
-        else:
-            ob1, ob2 = st.columns(2)
-            if ob1.button("🔊 播放发音", use_container_width=True, key=f"rd_play_{wi}"): play_audio(st.session_state.get("word_audio"))
-            if ob2.button("🔍 查看详情", use_container_width=True, type="primary", key=f"rd_d_{wi}"):
+        # 修复报错：重写三列布局
+        ob1, ob2, ob3 = st.columns(3)
+        with ob1:
+            if st.button("🔊 美音/默认", use_container_width=True, key=f"rd_us_{wi}"): 
+                play_audio(st.session_state.get("word_audio"))
+        with ob2:
+            if has_diff_uk:
+                if st.button("🇬🇧 英音", use_container_width=True, key=f"rd_uk_{wi}"): 
+                    play_audio(st.session_state.uk_audio if st.session_state.uk_audio else make_audio(sel_word, "en", slow=st.session_state.slow_mode))
+            else:
+                st.write("") # 占位，不留空
+        with ob3:
+            if st.button("🔍 查看详情", use_container_width=True, type="primary", key=f"rd_d_{wi}"):
                 st.session_state.last_view = "reading"
                 st.session_state.view = "detail"; st.rerun()
  
@@ -470,7 +461,6 @@ elif st.session_state.view == "lookup":
             ph = get_clean_phonetics(clean_search, lang_code)
             st.session_state.us_phonetic, st.session_state.uk_phonetic = ph["us_text"], ph["uk_text"]
             st.session_state.us_audio, st.session_state.uk_audio = download_audio(ph["us_audio"]), download_audio(ph["uk_audio"])
-            st.session_state["word_audio"] = st.session_state.us_audio if st.session_state.us_audio else make_audio(clean_search, lang_code)
             st.session_state.last_view = "lookup"
             st.session_state.view = "detail"
             st.rerun()
@@ -481,10 +471,18 @@ elif st.session_state.view == "detail":
     st.button(back_label, key="dt_back", on_click=lambda: st.session_state.update(view=st.session_state.last_view))
  
     word = st.session_state.current_word
+    
+    # 修复：进入详情页强制重新获取词库信息，防止串音
+    ph = get_clean_phonetics(word, lang_code)
+    st.session_state.us_phonetic, st.session_state.uk_phonetic = ph["us_text"], ph["uk_text"]
+    st.session_state.us_audio, st.session_state.uk_audio = download_audio(ph["us_audio"]), download_audio(ph["uk_audio"])
+    
+    # 强制把当前词的音频塞给播放器
+    st.session_state.audio_bytes = st.session_state.us_audio if st.session_state.us_audio else make_audio(word, lang_code, slow=st.session_state.slow_mode)
+    
     us_p = f"/{st.session_state.us_phonetic}/" if st.session_state.us_phonetic else ""
     uk_p = f"/{st.session_state.uk_phonetic}/" if st.session_state.uk_phonetic else ""
     
-    # 修复详情页音标显示
     if lang_code == "en":
         if us_p and uk_p and us_p != uk_p: ph_display = f"美 {us_p}  英 {uk_p}"
         elif us_p: ph_display = f"美 {us_p}"
@@ -495,7 +493,9 @@ elif st.session_state.view == "detail":
  
     st.markdown(f"## {word} <span style='font-size:18px; color:gray;'>{ph_display}</span>", unsafe_allow_html=True)
     
-    render_audio()
+    # 渲染当前词的音频
+    render_audio(autoplay=False)
+    
     if lang_code == "en" and st.session_state.uk_audio and st.session_state.uk_audio != st.session_state.us_audio:
         if st.button("切换听英式发音", key="dt_play_uk"):
             play_audio(st.session_state.uk_audio)
@@ -554,10 +554,8 @@ elif st.session_state.view == "detail":
                 if d_cols[idx_def % 4].button(dw, key=f"def_{idx_def}"):
                     st.session_state.current_word = dw.lower()
                     st.session_state.word_info = ""
-                    ph = get_clean_phonetics(dw.lower(), lang_code)
-                    st.session_state.us_phonetic, st.session_state.uk_phonetic = ph["us_text"], ph["uk_text"]
-                    st.session_state.us_audio, st.session_state.uk_audio = download_audio(ph["us_audio"]), download_audio(ph["uk_audio"])
-                    st.session_state["word_audio"] = st.session_state.us_audio if st.session_state.us_audio else make_audio(dw.lower(), lang_code, slow=st.session_state.slow_mode)
+                    # 修复：点变形词后，清除原来的音频，强制重新加载
+                    st.session_state.audio_bytes = b"" 
                     st.rerun()
         else:
             st.caption("无常用变形")
@@ -568,13 +566,15 @@ elif st.session_state.view == "detail":
     if example_text:
         st.markdown("### 5. 常用例句")
         st.write(example_text)
+        
         # 提取例句并赋予发音
         eng_sent_match = re.search(r"([A-Z][^.!?]*[.!?])", example_text)
         if eng_sent_match:
             eng_sent = eng_sent_match.group(1).strip()
             if st.button("🔊 朗读此例句", key="play_example"):
-                # 这里直接生成并覆盖当前播放器
-                set_audio(make_audio(eng_sent, lang_code, slow=st.session_state.slow_mode))
+                # 修复：独立生成例句音频并刷新
+                st.session_state.audio_bytes = make_audio(eng_sent, lang_code, slow=st.session_state.slow_mode)
+                st.session_state.autoplay = True
                 st.rerun()
             with st.expander("查看例句翻译"):
                 chn_text = re.sub(r"([A-Z][^.!?]*[.!?])", "", example_text).strip()
