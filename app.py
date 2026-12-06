@@ -31,10 +31,7 @@ st.markdown("""
 .sent-box { font-size: 1.3rem; line-height: 1.9; padding: 4px 0 8px 0; word-break: break-word; }
 /* 句中选中词：蓝色高亮 */
 .sent-box .hl { background-color: #2563eb; color: #ffffff; border-radius: 4px; padding: 0 3px; }
-/* 单词区：强制横向排列、自动换行、保持顺序 */
-.st-key-wordflex div[data-testid="stVerticalBlock"] { display: flex !important; flex-wrap: wrap !important; gap: 6px !important; }
-.st-key-wordflex div[data-testid="stButton"] { width: auto !important; }
-.st-key-wordflex button { padding: 2px 12px !important; min-height: 34px !important; font-size: 1rem; }
+/* 移除之前导致换行的 CSS，靠 columns 控制 */
 </style>
 """, unsafe_allow_html=True)
 st.title("🎧 智能外语精听")
@@ -200,7 +197,7 @@ def word_audio(display_word, lang_code, dict_audio_url=""):
         if a: return a
     return make_audio(display_word, lang_code)
  
-def context_phrase(sent, word_index, span=3):
+def context_phrase(sent, word_index, span=1): # 修改：将 span=3 改为 span=1
     toks = sent.split()
     lo = max(0, word_index - span)
     hi = min(len(toks), word_index + span + 1)
@@ -259,10 +256,7 @@ def load_from_cloud(sync_code):
  
 st.session_state["model_chain"], st.session_state["model_note"] = build_chain()
  
-# ================= 本地存档：只用一个 cookie，每轮最多读写一次 =================
-# 说明：extra_streamlit_components 的 CookieManager 每次 get/set 都会渲染一个组件，
-# 同一轮里多次调用会触发 StreamlitDuplicateElementKey，因此这里合并成一个 cookie，
-# 且读取只在首轮、写入只在脚本末尾各一次。
+# ================= 本地存档 =================
 if not st.session_state["_cookie_read"]:
     st.session_state["_cookie_read"] = True
     try:
@@ -282,9 +276,21 @@ if not st.session_state["_cookie_read"]:
             st.session_state["_restored"] = True
         except Exception:
             pass
- 
+
+# 强制立即写入 Cookie 的函数
+def force_save_now():
+    try:
+        payload = json.dumps({
+            "raw": st.session_state.raw_text[:1800],
+            "idx": st.session_state.idx,
+            "vocab": st.session_state.vocab[-50:],
+        }, ensure_ascii=False)
+        if len(payload) < 3800:
+            cookie_manager.set("app_state", payload)
+    except Exception:
+        pass
+
 def request_save():
-    """只打标记，真正的写入在脚本末尾统一做一次。"""
     st.session_state["_pending_save"] = True
  
 # ================= 侧边栏 =================
@@ -352,8 +358,14 @@ if st.session_state.view == "input":
             st.session_state.current_word = ""
             st.session_state.word_info = ""
             st.session_state.word_index = -1
-            set_audio(make_audio(sents[0], lang_code))
+            
+            # 【修改点】解决首句杂音：只准备音频，但不设为自动播放
+            st.session_state.audio_bytes = make_audio(sents[0], lang_code)
+            st.session_state.audio_ts = int(time.time() * 1000)
+            st.session_state.autoplay = False 
+            
             request_save()
+            force_save_now() # 【修改点】立即保存
             st.rerun()
  
 # ================= 视图 2：阅读页 =================
@@ -372,15 +384,19 @@ elif st.session_state.view == "reading":
     st.progress((st.session_state.idx + 1) / len(st.session_state.sentences))
     st.caption(f"第 {st.session_state.idx + 1} / {len(st.session_state.sentences)} 句")
  
-    # 整句：选中词蓝色高亮，与下面点的词永远同一来源，不会错位
+    # 整句高亮显示
     st.markdown(sentence_html(sent, st.session_state.get("selected_word", "")), unsafe_allow_html=True)
  
-    # ---- 单词：全部白底按钮，无选中色；横向排列由 CSS 控制 ----
+    # ---- 【修改点】单词：固定 3 列，解决一整列问题。且给选中的按钮加 primary 变蓝 ----
     words = sent.split()
-    with st.container(key="wordflex"):
-        for i, w in enumerate(words):
-            clean = re.sub(r"[^\w'-]", "", w).lower()
-            if st.button(w, key=f"wd_{st.session_state.idx}_{i}"):
+    cols = st.columns(3) 
+    for i, w in enumerate(words):
+        clean = re.sub(r"[^\w'-]", "", w).lower()
+        is_selected = (clean == st.session_state.get("selected_word", ""))
+        btn_type = "primary" if is_selected else "secondary"
+        
+        with cols[i % 3]:
+            if st.button(w, key=f"wd_{st.session_state.idx}_{i}", use_container_width=True, type=btn_type):
                 st.session_state.selected_word = clean
                 st.session_state.current_word = clean
                 st.session_state.word_index = i
@@ -402,7 +418,7 @@ elif st.session_state.view == "reading":
  
     render_audio(autoplay=st.session_state.autoplay)
  
-    # ---- 选中词操作区：紧贴单词区下方 ----
+    # ---- 选中词操作区 ----
     if st.session_state.get("selected_word"):
         sel_word = st.session_state.selected_word
         wi = st.session_state.get("word_index", -1)
@@ -420,12 +436,12 @@ elif st.session_state.view == "reading":
         ob1, ob2, ob3 = st.columns(3)
         if ob1.button("🔊 单词音", use_container_width=True, key=f"rd_w_{wi}"):
             play_audio(st.session_state.get("word_audio") or make_audio(sel_word, lang_code))
-        if ob2.button("🔊 语境音", use_container_width=True, key=f"rd_c_{wi}"):
+        if ob2.button("🔊 短语音", use_container_width=True, key=f"rd_c_{wi}"): # 【修改点】改名为短语音
             play_audio(make_audio(context_phrase(sent, wi), lang_code))
         if ob3.button("🔍 详情", use_container_width=True, type="primary", key=f"rd_d_{wi}"):
             st.session_state.view = "detail"
             st.rerun()
-        st.caption("单词音是词典标准读法；语境音按原句前后文合成，能听出弱读与连读。")
+        st.caption("单词音是词典标准读法；短语音按原句前后各一个词合成。")
  
     st.divider()
  
@@ -438,6 +454,7 @@ elif st.session_state.view == "reading":
         st.session_state.selected_word = ""
         st.session_state.word_index = -1
         request_save()
+        force_save_now() # 【修改点】立即保存本地
         play_audio(make_audio(st.session_state.sentences[st.session_state.idx], lang_code))
     if c3.button("下一句 ▶️", disabled=(st.session_state.idx >= len(st.session_state.sentences) - 1),
                  use_container_width=True, key=f"rd_next_{st.session_state.idx}"):
@@ -445,6 +462,7 @@ elif st.session_state.view == "reading":
         st.session_state.selected_word = ""
         st.session_state.word_index = -1
         request_save()
+        force_save_now() # 【修改点】立即保存本地
         play_audio(make_audio(st.session_state.sentences[st.session_state.idx], lang_code))
  
     with st.expander("🗣️ 本句读法解析 (连读/弱读/翻译)"):
@@ -481,11 +499,12 @@ elif st.session_state.view == "detail":
         if client:
             with st.spinner("AI 正在结合语境分析..."):
                 sent = st.session_state.sentences[st.session_state.idx] if st.session_state.sentences else ""
+                # 【修改点】修改 Prompt，强制要求输出词性
                 prompt = f"""你是语言专家。用户在句子 "{sent}" 中点击了 "{word}"。
 请极简输出（禁止输出音标，禁止废话）：
 1. 原形：
-2. 文中释义：
-3. 其他释义：
+2. 文中释义：（必须标明词性，如 n., v., adj. 等）
+3. 其他释义：（必须标明词性，如 n., v., adj. 等）
 4. 常见变形：
 5. 常用例句：（必须附带中文翻译，直接展示不要折叠）
 6. 词根拆解：（若是医学词才写）"""
@@ -500,6 +519,7 @@ elif st.session_state.view == "detail":
         if word and not any(v['word'] == word for v in st.session_state.vocab):
             st.session_state.vocab.append({"word": word, "info": st.session_state.word_info})
             request_save()
+            force_save_now() # 【修改点】收藏后立即保存
             st.toast("已收藏！")
             st.rerun()
         else:
@@ -507,13 +527,4 @@ elif st.session_state.view == "detail":
  
 # ================= 末尾统一写一次 cookie =================
 if st.session_state.pop("_pending_save", False):
-    try:
-        payload = json.dumps({
-            "raw": st.session_state.raw_text[:1800],
-            "idx": st.session_state.idx,
-            "vocab": st.session_state.vocab[-50:],
-        }, ensure_ascii=False)
-        if len(payload) < 3800:
-            cookie_manager.set("app_state", payload)
-    except Exception:
-        pass
+    force_save_now()
