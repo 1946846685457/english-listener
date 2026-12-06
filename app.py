@@ -13,11 +13,11 @@ import streamlit.components.v1 as components
 import extra_streamlit_components as stx
 
 # 重构说明：
-# 1. 阅读页单词使用 for i, w in enumerate(words) + with cols[i % 3]，并通过全局 CSS 强制不换行。
+# 1. 阅读页单词使用 for i, w in enumerate(words) + with cols[i % 3]，并通过仅作用于单词容器的 CSS 强制三列。
 # 2. 查词 Prompt 使用 JSON 输出，使用 json.loads/JSONDecoder 解析并容错。
-# 3. 音频按句子、单词、详情、例句分槽保存；components.html 不再传 key 参数。
+# 3. 音频按句子、单词、详情、例句分槽保存；components.html 不传不支持的 key 参数。
 # 4. 音标仅在存在时显示，并避免美英音标重复。
-# 5. 非英语跳过 dictionaryapi.dev，使用大模型读音和 gTTS兜底。
+# 5. 非英语跳过 dictionaryapi.dev，使用大模型读音和 gTTS 兜底。
 # 6. 详情页播放器紧跟标题；阅读页进入详情时自动播放一次。
 # 7. 阅读页进度条下方新增靠前的“播放当前整句”按钮。
 
@@ -39,11 +39,12 @@ st.markdown("""
 .sent-box .hl { background-color: #2563eb; color: #ffffff; border-radius: 4px; padding: 0 3px; }
 div.stButton > button[kind="primary"] { background-color: #2563eb !important; border-color: #2563eb !important; color: white !important; }
 div.stButton > button[kind="primary"]:hover { background-color: #1d4ed8 !important; border-color: #1d4ed8 !important; }
-[data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; }
-[data-testid="stHorizontalBlock"] > div { min-width: 30% !important; width: 30% !important; padding: 0 2px !important; }
-[data-testid="stHorizontalBlock"] div.stButton,
-[data-testid="stHorizontalBlock"] div.stButton > button { width: 100% !important; min-width: 0 !important; }
-[data-testid="stHorizontalBlock"] div.stButton > button { white-space: normal; overflow-wrap: anywhere; min-height: 2.6rem; }
+/* 仅锁定单词按钮所在容器的三列布局，不影响页面其他 st.columns。 */
+.st-key-word_grid [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; gap: 0.25rem !important; }
+.st-key-word_grid [data-testid="stHorizontalBlock"] > div { flex: 1 1 0% !important; min-width: 0 !important; width: 0 !important; padding: 0 2px !important; }
+.st-key-word_grid div.stButton,
+.st-key-word_grid div.stButton > button { width: 100% !important; min-width: 0 !important; }
+.st-key-word_grid div.stButton > button { white-space: normal; overflow-wrap: anywhere; min-height: 2.6rem; padding-left: 0.25rem; padding-right: 0.25rem; }
 </style>
 """, unsafe_allow_html=True)
 st.title("🎧 智能外语精听")
@@ -248,8 +249,7 @@ def render_audio(slot):
     autoplay = bool(player.get("autoplay", False))
     auto_attr = "autoplay" if autoplay else ""
     ts = player.get("ts", 0)
-
-    # 修复：components.html 不支持 key 参数。
+    # components.html 不支持 key 参数；音频槽仍分别保存，避免播放内容串音。
     components.html(
         f"""
         <audio {auto_attr} controls playsinline style="width:100%;">
@@ -258,7 +258,6 @@ def render_audio(slot):
         """,
         height=65,
     )
-
     if autoplay:
         players[slot]["autoplay"] = False
         st.session_state.audio_players = players
@@ -470,7 +469,7 @@ elif st.session_state.view == "reading":
 
     sent = st.session_state.sentences[st.session_state.idx]
 
-    # 靠前整句播放按钮：进度条下方，盲听开关上方。
+    # 进度条下方、盲听开关上方的靠前整句播放按钮。
     if st.button("🔊 播放当前整句", use_container_width=True, type="primary", key="rd_play_current_sentence"):
         play_audio(make_audio(sent, lang_code, slow=st.session_state.slow_mode), slot="sentence")
         st.rerun()
@@ -485,34 +484,36 @@ elif st.session_state.view == "reading":
         st.markdown(sentence_html(sent, st.session_state.get("selected_word", "")), unsafe_allow_html=True)
 
     words = re.findall(r"[\w'-]+[.,!?;:]*", sent, flags=re.UNICODE)
-    cols = st.columns(3)
-    for i, w in enumerate(words):
-        clean = re.sub(r"[^\w'-]", "", w, flags=re.UNICODE).lower()
-        is_selected = clean == st.session_state.get("selected_word", "")
-        is_unlocked = i in st.session_state.unlocked_words
-        show_word = (not st.session_state.blind_mode) or is_unlocked
-        btn_label = w if show_word else "⬜"
-        btn_type = "primary" if is_selected else "secondary"
+    # CSS 只作用于这个容器，因此页面其他 st.columns 不会被挤压。
+    with st.container(key="word_grid"):
+        cols = st.columns(3)
+        for i, w in enumerate(words):
+            clean = re.sub(r"[^\w'-]", "", w, flags=re.UNICODE).lower()
+            is_selected = clean == st.session_state.get("selected_word", "")
+            is_unlocked = i in st.session_state.unlocked_words
+            show_word = (not st.session_state.blind_mode) or is_unlocked
+            btn_label = w if show_word else "⬜"
+            btn_type = "primary" if is_selected else "secondary"
 
-        with cols[i % 3]:
-            if st.button(btn_label, key=f"wd_{st.session_state.idx}_{i}", use_container_width=True, type=btn_type):
-                if not show_word:
-                    st.session_state.unlocked_words.add(i)
-                    st.rerun()
-                else:
-                    st.session_state.selected_word = clean
-                    st.session_state.current_word = clean
-                    st.session_state.word_index = i
-                    st.session_state.word_info = ""
-                    st.session_state.word_data = None
-                    ph = get_clean_phonetics(clean, lang_code)
-                    st.session_state.us_phonetic = clean_phonetic(ph.get("us_text"))
-                    st.session_state.uk_phonetic = clean_phonetic(ph.get("uk_text"))
-                    st.session_state.us_audio = download_audio(ph.get("us_audio"))
-                    st.session_state.uk_audio = download_audio(ph.get("uk_audio"))
-                    st.session_state.word_audio = st.session_state.us_audio or st.session_state.uk_audio or make_audio(clean, lang_code, slow=st.session_state.slow_mode)
-                    play_audio(st.session_state.word_audio, slot="word")
-                    st.rerun()
+            with cols[i % 3]:
+                if st.button(btn_label, key=f"wd_{st.session_state.idx}_{i}", use_container_width=True, type=btn_type):
+                    if not show_word:
+                        st.session_state.unlocked_words.add(i)
+                        st.rerun()
+                    else:
+                        st.session_state.selected_word = clean
+                        st.session_state.current_word = clean
+                        st.session_state.word_index = i
+                        st.session_state.word_info = ""
+                        st.session_state.word_data = None
+                        ph = get_clean_phonetics(clean, lang_code)
+                        st.session_state.us_phonetic = clean_phonetic(ph.get("us_text"))
+                        st.session_state.uk_phonetic = clean_phonetic(ph.get("uk_text"))
+                        st.session_state.us_audio = download_audio(ph.get("us_audio"))
+                        st.session_state.uk_audio = download_audio(ph.get("uk_audio"))
+                        st.session_state.word_audio = st.session_state.us_audio or st.session_state.uk_audio or make_audio(clean, lang_code, slow=st.session_state.slow_mode)
+                        play_audio(st.session_state.word_audio, slot="word")
+                        st.rerun()
 
     render_audio("sentence")
 
