@@ -31,7 +31,6 @@ st.markdown("""
 .sent-box { font-size: 1.3rem; line-height: 1.9; padding: 4px 0 8px 0; word-break: break-word; }
 /* 句中选中词：蓝色高亮 */
 .sent-box .hl { background-color: #2563eb; color: #ffffff; border-radius: 4px; padding: 0 3px; }
-
 /* 强行把 Streamlit 的 primary 按钮改成蓝色 */
 div.stButton > button[kind="primary"] {
     background-color: #2563eb !important;
@@ -41,12 +40,6 @@ div.stButton > button[kind="primary"] {
 div.stButton > button[kind="primary"]:hover {
     background-color: #1d4ed8 !important;
     border-color: #1d4ed8 !important;
-}
-/* 自定义白块按钮样式 */
-div[data-testid="stVerticalBlock"] > div.stButton > button:has(div:contains("⬜")) {
-    background-color: #f0f2f6 !important;
-    color: transparent !important;
-    border: 1px solid #e0e2e6 !important;
 }
 </style>
 """, unsafe_allow_html=True)
@@ -65,7 +58,7 @@ cookie_manager = stx.CookieManager()
 default_states = {
     "view": "input", "sentences": [], "idx": 0,
     "audio_bytes": b"", "audio_ts": 0, "autoplay": False,
-    "us_audio": b"", "uk_audio": b"", # 新增：区分英美发音
+    "us_audio": b"", "uk_audio": b"", 
     "word_info": "", "current_word": "", "selected_word": "",
     "us_phonetic": "", "uk_phonetic": "", "phonetic_all": [],
     "word_audio": b"", "word_index": -1, "is_locked": False,
@@ -73,7 +66,7 @@ default_states = {
     "model_chain": [], "model_pos": 0, "model_note": "", "degraded_note": "",
     "_cookie_read": False, "_restored": False, "_pending_save": False,
     "unlocked_words": set(), "search_word": "", 
-    "parse_trans": "", "parse_phon": "" # 分离翻译和读法解析
+    "parse_trans": "", "parse_phon": ""
 }
 for k, v in default_states.items():
     if k not in st.session_state:
@@ -218,44 +211,46 @@ def sentence_html(sent, selected):
             out.append(html.escape(tok))
     return f"<div class='sent-box'>{''.join(out)}</div>"
 
-# ================= 进度保存机制（彻底修复刷新丢失） =================
+# ================= 进度保存机制 =================
 def force_save_now():
     try:
         payload = json.dumps({
+            "ver": 2, # 加入了版本控制，强制抛弃之前的旧缓存
             "raw": st.session_state.raw_text[:1800],
             "idx": st.session_state.idx,
             "vocab": st.session_state.vocab[-50:],
             "lang": st.session_state.current_lang
         }, ensure_ascii=False)
         if len(payload) < 3800:
-            cookie_manager.set("app_state", payload, expires_at=None)
+            cookie_manager.set("app_state_v2", payload, expires_at=None)
     except Exception:
         pass
 
 if not st.session_state["_cookie_read"]:
     st.session_state["_cookie_read"] = True
     try:
-        _saved = cookie_manager.get(cookie="app_state")
+        _saved = cookie_manager.get(cookie="app_state_v2")
     except Exception:
         _saved = None
     if _saved and not st.session_state["_restored"]:
         try:
             d = json.loads(_saved)
-            st.session_state.raw_text = d.get("raw", "")
-            st.session_state.current_lang = d.get("lang", "英语 (English)")
-            st.session_state.vocab = d.get("vocab", []) or []
-            st.session_state.idx = int(d.get("idx", 0) or 0)
-            st.session_state.sentences = split_sentences(st.session_state.raw_text)
-            if st.session_state.sentences:
-                st.session_state.idx = min(st.session_state.idx, len(st.session_state.sentences) - 1)
-                st.session_state.view = "reading"
-            st.session_state["_restored"] = True
+            if d.get("ver") == 2:
+                st.session_state.raw_text = d.get("raw", "")
+                st.session_state.current_lang = d.get("lang", "英语 (English)")
+                st.session_state.vocab = d.get("vocab", []) or []
+                st.session_state.idx = int(d.get("idx", 0) or 0)
+                st.session_state.sentences = split_sentences(st.session_state.raw_text)
+                if st.session_state.sentences:
+                    st.session_state.idx = min(st.session_state.idx, len(st.session_state.sentences) - 1)
+                    st.session_state.view = "reading"
+                st.session_state["_restored"] = True
         except Exception:
             pass
 
 st.session_state["model_chain"], st.session_state["model_note"] = build_chain()
 
-# ================= 侧边栏：单词搜索引擎 & 生词本 =================
+# ================= 侧边栏 =================
 with st.sidebar:
     st.header("🔍 单词搜索")
     search_in = st.text_input("输入任意变形或原形", value=st.session_state.get("search_word", ""), key="sb_search_input")
@@ -309,12 +304,21 @@ if st.session_state.view == "input":
             st.session_state.word_index = -1
             st.session_state.audio_bytes = make_audio(sents[0], lang_code)
             st.session_state.autoplay = False 
-            st.session_state.unlocked_words = set() # 重置白块
+            st.session_state.unlocked_words = set() 
             force_save_now()
             st.rerun()
 
 # ================= 视图 2：阅读页 =================
 elif st.session_state.view == "reading":
+    # 【防御机制】防止因为数据丢失或越界导致崩溃
+    if not st.session_state.sentences:
+        st.session_state.view = "input"
+        st.rerun()
+    if st.session_state.idx >= len(st.session_state.sentences):
+        st.session_state.idx = len(st.session_state.sentences) - 1
+    if st.session_state.idx < 0:
+        st.session_state.idx = 0
+
     lang_name = st.session_state.current_lang.split(" ")[0]
     lang_code = {"英语": "en", "日语": "ja", "法语": "fr"}[lang_name]
  
@@ -329,7 +333,6 @@ elif st.session_state.view == "reading":
     st.progress((st.session_state.idx + 1) / len(st.session_state.sentences))
     st.caption(f"第 {st.session_state.idx + 1} / {len(st.session_state.sentences)} 句")
  
-    # 整句高亮显示
     st.markdown(sentence_html(sent, st.session_state.get("selected_word", "")), unsafe_allow_html=True)
  
     # ---- 单词方块：默认白块盖住，点击打开 ----
@@ -340,18 +343,15 @@ elif st.session_state.view == "reading":
         is_selected = (clean == st.session_state.get("selected_word", ""))
         is_unlocked = (i in st.session_state.unlocked_words)
         
-        # 如果未解锁，显示“⬜”，如果解锁了显示真实单词
         btn_label = w if is_unlocked else "⬜"
         btn_type = "primary" if is_selected else "secondary"
         
         with cols[i % 3]:
             if st.button(btn_label, key=f"wd_{st.session_state.idx}_{i}", use_container_width=True, type=btn_type):
                 if not is_unlocked:
-                    # 第一层点击：解锁白块
                     st.session_state.unlocked_words.add(i)
                     st.rerun()
                 else:
-                    # 第二层点击：查词发音
                     st.session_state.selected_word = clean
                     st.session_state.current_word = clean
                     st.session_state.word_index = i
@@ -385,10 +385,17 @@ elif st.session_state.view == "reading":
         
         ob1, ob2, ob3 = st.columns(3)
         if ob1.button("🇺🇸 美音", use_container_width=True, key=f"rd_us_{wi}"):
-            play_audio(st.session_state.get("us_audio") or st.session_state.get("word_audio"))
+            play_audio = st.session_state.get("us_audio") or st.session_state.get("word_audio")
+            st.session_state.audio_bytes = play_audio
+            st.session_state.autoplay = True
+            st.rerun()
         if ob2.button("🇬🇧 英音", use_container_width=True, key=f"rd_uk_{wi}"):
-            if st.session_state.get("uk_audio"): play_audio(st.session_state.uk_audio)
-            else: st.toast("该词暂无英音")
+            if st.session_state.get("uk_audio"): 
+                st.session_state.audio_bytes = st.session_state.uk_audio
+                st.session_state.autoplay = True
+                st.rerun()
+            else: 
+                st.toast("该词暂无英音")
         if ob3.button("🔍 查看详情", use_container_width=True, type="primary", key=f"rd_d_{wi}"):
             st.session_state.view = "detail"
             st.rerun()
@@ -397,23 +404,28 @@ elif st.session_state.view == "reading":
  
     c1, c2, c3 = st.columns(3)
     if c1.button("🔊 重播整句", use_container_width=True, key="rd_sent_play"):
-        play_audio(make_audio(sent, lang_code))
+        st.session_state.audio_bytes = make_audio(sent, lang_code)
+        st.session_state.autoplay = True
+        st.rerun()
     if c2.button("⬅️ 上一句", disabled=(st.session_state.idx == 0), use_container_width=True, key=f"rd_prev_{st.session_state.idx}"):
         st.session_state.idx -= 1
         st.session_state.selected_word = ""
         st.session_state.word_index = -1
-        st.session_state.unlocked_words = set() # 切句重置白块
+        st.session_state.unlocked_words = set()
         force_save_now()
-        play_audio(make_audio(st.session_state.sentences[st.session_state.idx], lang_code))
+        st.session_state.audio_bytes = make_audio(st.session_state.sentences[st.session_state.idx], lang_code)
+        st.session_state.autoplay = True
+        st.rerun()
     if c3.button("下一句 ▶️", disabled=(st.session_state.idx >= len(st.session_state.sentences) - 1), use_container_width=True, key=f"rd_next_{st.session_state.idx}"):
         st.session_state.idx += 1
         st.session_state.selected_word = ""
         st.session_state.word_index = -1
         st.session_state.unlocked_words = set()
         force_save_now()
-        play_audio(make_audio(st.session_state.sentences[st.session_state.idx], lang_code))
+        st.session_state.audio_bytes = make_audio(st.session_state.sentences[st.session_state.idx], lang_code)
+        st.session_state.autoplay = True
+        st.rerun()
  
-    # 句子解析分离
     st.write("---")
     st_col1, st_col2 = st.columns(2)
     if st_col1.button("🌐 句子翻译", use_container_width=True):
@@ -450,7 +462,7 @@ elif st.session_state.view == "detail":
     if not st.session_state.word_info:
         if client:
             with st.spinner("AI 正在结合语境分析..."):
-                sent = st.session_state.sentences[st.session_state.idx] if st.session_state.sentences else ""
+                sent = st.session_state.sentences[st.session_state.idx] if st.session_state.sentences and st.session_state.idx < len(st.session_state.sentences) else ""
                 prompt = f"""你是语言专家。用户在句子 "{sent}" 中点击了 "{word}"。
 请极简输出（禁止输出音标，禁止废话）：
 1. 原形：
@@ -464,24 +476,20 @@ elif st.session_state.view == "detail":
         else:
             st.session_state.word_info = "未配置 API_KEY。"
  
-    # ---- 渲染大模型返回结果，并提取变形/例句 ----
     info = st.session_state.word_info
-    # 提取例句正则
     example_match = re.search(r"5\. 常用例句：(.*?)(?=\n6\.|$)", info, re.DOTALL)
     example_text = example_match.group(1).strip() if example_match else ""
     
-    # 将返回文本中的“常见变形”变为可点击按钮
     def_matches = re.search(r"4\. 常见变形：(.*?)(?=\n5\.|$)", info, re.DOTALL)
     if def_matches:
         def_text = def_matches.group(1).strip()
-        info = info.replace(f"4. 常见变形：{def_text}", "") # 移除原本的文字
+        info = info.replace(f"4. 常见变形：{def_text}", "")
         st.markdown("### 4. 常见变形")
         def_words = re.findall(r"[a-zA-Z'-]+", def_text)
         if def_words and def_text.lower() not in ["无", "none"]:
             d_cols = st.columns(4)
             for idx_def, dw in enumerate(def_words):
                 if d_cols[idx_def % 4].button(dw, key=f"def_{idx_def}"):
-                    # 点击变形词跳转查词
                     st.session_state.current_word = dw.lower()
                     st.session_state.word_info = ""
                     ph = get_clean_phonetics(dw.lower())
@@ -494,22 +502,20 @@ elif st.session_state.view == "detail":
         else:
             st.caption("无常用变形")
 
-    # 分离显示大模型其他信息
     if "4. 常见变形" not in info or def_matches:
         st.info(info.strip())
 
-    # 单独处理例句发音及折叠翻译
     if example_text:
         st.markdown("### 5. 常用例句")
         st.write(example_text)
-        # 提取英文句子用于发音
         eng_sent_match = re.search(r"([A-Z][^.!?]*[.!?])", example_text)
         if eng_sent_match:
             eng_sent = eng_sent_match.group(1).strip()
             if st.button("🔊 朗读此例句", key="play_example"):
-                play_audio(make_audio(eng_sent))
+                st.session_state.audio_bytes = make_audio(eng_sent)
+                st.session_state.autoplay = True
+                st.rerun()
             with st.expander("查看例句翻译"):
-                # 简单粗暴地把中文留在折叠框
                 chn_text = re.sub(r"([A-Z][^.!?]*[.!?])", "", example_text).strip()
                 st.write(chn_text)
  
