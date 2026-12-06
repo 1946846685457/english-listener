@@ -30,12 +30,30 @@ st.markdown("""
 .sent-box .hl { background-color: #2563eb; color: #ffffff; border-radius: 4px; padding: 0 3px; }
 div.stButton > button[kind="primary"] { background-color: #2563eb !important; border-color: #2563eb !important; color: white !important; }
 div.stButton > button[kind="primary"]:hover { background-color: #1d4ed8 !important; border-color: #1d4ed8 !important; }
-/* 仅锁定单词按钮所在容器的三列布局，不影响页面其他 st.columns。 */
+
+/* 倾听模式：强制 3 列 */
 .st-key-word_grid [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; gap: 0.25rem !important; }
 .st-key-word_grid [data-testid="stHorizontalBlock"] > div { flex: 1 1 0% !important; min-width: 0 !important; width: 0 !important; padding: 0 2px !important; }
-.st-key-word_grid div.stButton,
-.st-key-word_grid div.stButton > button { width: 100% !important; min-width: 0 !important; }
+.st-key-word_grid div.stButton, .st-key-word_grid div.stButton > button { width: 100% !important; min-width: 0 !important; }
 .st-key-word_grid div.stButton > button { white-space: normal; overflow-wrap: anywhere; min-height: 2.6rem; padding-left: 0.25rem; padding-right: 0.25rem; }
+
+/* 精读模式：透明无边框，自然流式排版 */
+.st-key-word_grid_intensive div[data-testid="stHorizontalBlock"] { flex-wrap: wrap !important; gap: 0px !important; }
+.st-key-word_grid_intensive div[data-testid="stHorizontalBlock"] > div { flex: 0 0 auto !important; width: auto !important; min-width: 0 !important; padding: 0 !important; }
+.st-key-word_grid_intensive div.stButton > button {
+    background-color: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 2px !important;
+    min-height: auto !important;
+    font-size: 1.3rem !important;
+    color: inherit !important;
+    line-height: 1.9 !important;
+}
+.st-key-word_grid_intensive div.stButton > button:hover {
+    color: #2563eb !important;
+    background-color: #e0e7ff !important;
+}
 </style>
 """, unsafe_allow_html=True)
 st.title("🎧 智能外语精听")
@@ -52,7 +70,7 @@ cookie_manager = stx.CookieManager()
 LANG_DICT = {"英语 (English)": "en", "日语 (日本語)": "ja", "法语 (Français)": "fr"}
 
 default_states = {
-    "view": "start", "sentences": [], "idx": 0,
+    "view": "start", "sentences": [], "idx": 0, "read_mode": "listening", # listening 或 intensive
     "audio_players": {
         "sentence": {"bytes": b"", "ts": 0, "autoplay": False},
         "word": {"bytes": b"", "ts": 0, "autoplay": False},
@@ -241,7 +259,6 @@ def render_audio(slot):
     auto_attr = "autoplay" if autoplay else ""
     ts = player.get("ts", 0)
     
-    # 增加 JS 强制触发播放，防止被移动端浏览器拦截
     js_trigger = ""
     if autoplay:
         js_trigger = f"""
@@ -365,7 +382,8 @@ def force_save_now():
             "raw": st.session_state.raw_text[:1800],
             "idx": st.session_state.idx,
             "lang": st.session_state.current_lang,
-            "view": st.session_state.view if st.session_state.view not in ["start", "lookup"] else "input"
+            "view": st.session_state.view if st.session_state.view not in ["start", "lookup"] else "input",
+            "read_mode": st.session_state.read_mode
         }, ensure_ascii=False)
         if len(payload) < 3800:
             cookie_manager.set("app_state", payload, expires_at=None)
@@ -384,6 +402,7 @@ if not st.session_state["_cookie_read"]:
             st.session_state.raw_text = d.get("raw", "")
             st.session_state.current_lang = d.get("lang", "英语 (English)")
             st.session_state.idx = int(d.get("idx", 0) or 0)
+            st.session_state.read_mode = d.get("read_mode", "listening")
             st.session_state.sentences = split_sentences(st.session_state.raw_text)
             if st.session_state.sentences:
                 st.session_state.idx = min(st.session_state.idx, len(st.session_state.sentences) - 1)
@@ -451,7 +470,7 @@ elif st.session_state.view == "input":
         else:
             st.warning("请先输入要精听的外语文本。")
 
-# ================= 视图 2：阅读页（精听页） =================
+# ================= 视图 2：阅读页（精听/精读页） =================
 elif st.session_state.view == "reading":
     if not st.session_state.sentences:
         st.session_state.view = "input"; st.rerun()
@@ -461,6 +480,12 @@ elif st.session_state.view == "reading":
         st.session_state.view = "input"; st.session_state.selected_word = ""; st.rerun()
     if col_lookup.button("🔍 查词", use_container_width=True):
         st.session_state.last_view = "reading"; st.session_state.view = "lookup"; st.rerun()
+
+    # 🌟 模式切换
+    mode_options = ["🎧 倾听模式", "📖 精读模式"]
+    current_mode_idx = 0 if st.session_state.read_mode == "listening" else 1
+    selected_mode = st.radio("学习模式", mode_options, index=current_mode_idx, horizontal=True, label_visibility="collapsed")
+    st.session_state.read_mode = "listening" if "倾听" in selected_mode else "intensive"
 
     total_sents = len(st.session_state.sentences)
     col_prog, col_jump = st.columns([2, 1])
@@ -479,39 +504,78 @@ elif st.session_state.view == "reading":
             force_save_now(); st.rerun()
 
     sent = st.session_state.sentences[st.session_state.idx]
+    words = re.findall(r"[\w'-]+[.,!?;:]*", sent, flags=re.UNICODE)
 
-    # 进度条下方、盲听开关上方的靠前整句播放按钮。补全了 autoplay=True
+    # 播放当前整句
     if st.button("🔊 播放当前整句", use_container_width=True, type="primary", key="rd_play_current_sentence"):
         play_audio(make_audio(sent, lang_code, slow=st.session_state.slow_mode), slot="sentence", autoplay=True)
         st.rerun()
 
-    c_slow, c_blind = st.columns(2)
+    c_slow, _ = st.columns(2)
     st.session_state.slow_mode = c_slow.toggle("🐢 慢速朗读", value=st.session_state.slow_mode, key="rd_slow")
-    st.session_state.blind_mode = c_blind.toggle("🧩 遮挡单词(盲听)", value=st.session_state.blind_mode, key="rd_blind")
 
-    if st.session_state.blind_mode:
-        st.markdown("<div style='color:#999; font-style:italic; padding: 10px 0;'>🙈 已开启盲听，请点击下方白块</div>", unsafe_allow_html=True)
-    else:
+    # 根据模式渲染不同 UI
+    if st.session_state.read_mode == "listening":
+        c_blind, c_unlock = st.columns([1, 2])
+        st.session_state.blind_mode = c_blind.toggle("🧩 盲听", value=st.session_state.blind_mode, key="rd_blind")
+        if st.button("👁️ 一键翻开本句所有单词", use_container_width=True, key=f"unlock_all_{st.session_state.idx}"):
+            for i in range(len(words)):
+                st.session_state.unlocked_words.add(i)
+            st.rerun()
+
+        if st.session_state.blind_mode:
+            st.markdown("<div style='color:#999; font-style:italic; padding: 10px 0;'>🙈 已开启盲听，请点击下方白块</div>", unsafe_allow_html=True)
+        else:
+            st.markdown(sentence_html(sent, st.session_state.get("selected_word", "")), unsafe_allow_html=True)
+
+        with st.container(key="word_grid"):
+            cols = st.columns(3)
+            for i, w in enumerate(words):
+                clean = re.sub(r"[^\w'-]", "", w, flags=re.UNICODE).lower()
+                is_selected = clean == st.session_state.get("selected_word", "")
+                is_unlocked = i in st.session_state.unlocked_words
+                show_word = (not st.session_state.blind_mode) or is_unlocked
+                btn_label = w if show_word else "⬜"
+                btn_type = "primary" if is_selected else "secondary"
+
+                with cols[i % 3]:
+                    if st.button(btn_label, key=f"wd_{st.session_state.idx}_{i}", use_container_width=True, type=btn_type):
+                        if not show_word:
+                            st.session_state.unlocked_words.add(i)
+                            st.rerun()
+                        else:
+                            st.session_state.selected_word = clean
+                            st.session_state.current_word = clean
+                            st.session_state.word_index = i
+                            st.session_state.word_info = ""
+                            st.session_state.word_data = None
+                            ph = get_clean_phonetics(clean, lang_code)
+                            st.session_state.us_phonetic = clean_phonetic(ph.get("us_text"))
+                            st.session_state.uk_phonetic = clean_phonetic(ph.get("uk_text"))
+                            st.session_state.us_audio = download_audio(ph.get("us_audio"))
+                            st.session_state.uk_audio = download_audio(ph.get("uk_audio"))
+                            st.session_state.word_audio = st.session_state.us_audio or st.session_state.uk_audio or make_audio(clean, lang_code, slow=st.session_state.slow_mode)
+                            play_audio(st.session_state.word_audio, slot="word", autoplay=True)
+                            st.rerun()
+
+    elif st.session_state.read_mode == "intensive":
         st.markdown(sentence_html(sent, st.session_state.get("selected_word", "")), unsafe_allow_html=True)
 
-    words = re.findall(r"[\w'-]+[.,!?;:]*", sent, flags=re.UNICODE)
-    # CSS 只作用于这个容器，因此页面其他 st.columns 不会被挤压。
-    with st.container(key="word_grid"):
-        cols = st.columns(3)
-        for i, w in enumerate(words):
-            clean = re.sub(r"[^\w'-]", "", w, flags=re.UNICODE).lower()
-            is_selected = clean == st.session_state.get("selected_word", "")
-            is_unlocked = i in st.session_state.unlocked_words
-            show_word = (not st.session_state.blind_mode) or is_unlocked
-            btn_label = w if show_word else "⬜"
-            btn_type = "primary" if is_selected else "secondary"
+        # 使用透明流式排版
+        with st.container(key="word_grid_intensive"):
+            cols = st.columns(6) # 给 6 列，但 CSS 会自动换行
+            for i, w in enumerate(words):
+                clean = re.sub(r"[^\w'-]", "", w, flags=re.UNICODE).lower()
+                is_selected = clean == st.session_state.get("selected_word", "")
+                # 在精读模式下，如果是标点符号，就直接渲染文字，不用按钮
+                if not clean:
+                    with cols[i % 6]:
+                        st.markdown(f"<div style='font-size:1.3rem; line-height:1.9;'>{html.escape(w)}</div>", unsafe_allow_html=True)
+                    continue
 
-            with cols[i % 3]:
-                if st.button(btn_label, key=f"wd_{st.session_state.idx}_{i}", use_container_width=True, type=btn_type):
-                    if not show_word:
-                        st.session_state.unlocked_words.add(i)
-                        st.rerun()
-                    else:
+                btn_type = "primary" if is_selected else "secondary"
+                with cols[i % 6]:
+                    if st.button(w, key=f"wd_int_{st.session_state.idx}_{i}", type=btn_type):
                         st.session_state.selected_word = clean
                         st.session_state.current_word = clean
                         st.session_state.word_index = i
@@ -523,12 +587,12 @@ elif st.session_state.view == "reading":
                         st.session_state.us_audio = download_audio(ph.get("us_audio"))
                         st.session_state.uk_audio = download_audio(ph.get("uk_audio"))
                         st.session_state.word_audio = st.session_state.us_audio or st.session_state.uk_audio or make_audio(clean, lang_code, slow=st.session_state.slow_mode)
-                        # 补齐 autoplay=True
                         play_audio(st.session_state.word_audio, slot="word", autoplay=True)
                         st.rerun()
 
     render_audio("sentence")
 
+    # 选中词的操作区
     if st.session_state.get("selected_word"):
         sel_word = st.session_state.selected_word
         wi = st.session_state.get("word_index", -1)
