@@ -31,30 +31,27 @@ st.markdown("""
 div.stButton > button[kind="primary"] { background-color: #2563eb !important; border-color: #2563eb !important; color: white !important; }
 div.stButton > button[kind="primary"]:hover { background-color: #1d4ed8 !important; border-color: #1d4ed8 !important; }
 
-/* 🎧 倾听模式：强制 3 列白块 */
+/* 🎧 倾听模式：强制 3 列 */
 .st-key-word_grid [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; gap: 0.25rem !important; }
 .st-key-word_grid [data-testid="stHorizontalBlock"] > div { flex: 1 1 0% !important; min-width: 0 !important; width: 0 !important; padding: 0 2px !important; }
 .st-key-word_grid div.stButton, .st-key-word_grid div.stButton > button { width: 100% !important; min-width: 0 !important; }
 .st-key-word_grid div.stButton > button { white-space: normal; overflow-wrap: anywhere; min-height: 2.6rem; padding-left: 0.25rem; padding-right: 0.25rem; }
 
-/* 📖 精读模式：彻底伪装成正常段落，一整行流畅排版 */
+/* 📖 精读模式：透明流式排版 */
 .st-key-word_grid_intensive [data-testid="stVerticalBlock"] {
-    display: block !important; 
-    line-height: 2.0 !important;
-    font-size: 1.3rem !important;
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: wrap !important;
+    gap: 0px 6px !important; 
+    align-items: baseline !important;
 }
-.st-key-word_grid_intensive div.stButton {
-    display: inline-flex !important; 
-    width: auto !important;
-    margin-right: 4px !important; /* 词间距 */
-}
+.st-key-word_grid_intensive div.stButton { width: auto !important; flex: 0 0 auto !important; }
 .st-key-word_grid_intensive div.stButton > button {
     background-color: transparent !important; border: none !important; box-shadow: none !important;
-    padding: 0 !important; margin: 0 !important; min-height: auto !important; 
-    font-size: 1.3rem !important; color: inherit !important; line-height: 1.9 !important; 
-    text-align: left !important; font-family: inherit !important; border-radius: 4px !important;
+    padding: 0 !important; margin: 0 !important; min-height: auto !important; font-size: 1.3rem !important;
+    color: inherit !important; line-height: 1.9 !important; text-align: left !important; font-family: inherit !important;
 }
-.st-key-word_grid_intensive div.stButton > button:hover { color: #2563eb !important; background-color: #e0e7ff !important; }
+.st-key-word_grid_intensive div.stButton > button:hover { color: #2563eb !important; text-decoration: underline !important; }
 </style>
 """, unsafe_allow_html=True)
 st.title("🎧 智能外语精听")
@@ -79,14 +76,15 @@ default_states = {
     "model_note": "", "degraded_note": "",
     "unlocked_words": set(), "search_word": "", "parse_trans": "", "parse_phon": "",
     "slow_mode": False, "blind_mode": True, "last_view": "input",
-    "_url_loaded": False 
+    "_url_loaded": False # 关键锁：防止重复读取 URL 覆盖当前进度
 }
 for k, v in default_states.items():
     if k not in st.session_state:
         st.session_state[k] = v
 
-# ================= 🌟 URL 本地记忆 =================
+# ================= 🌟 核心：基于 URL 的绝对本地记忆 =================
 def save_state_to_url():
+    """将当前进度和原文压缩并写入 URL，防止手机杀后台丢失"""
     try:
         state = {
             "r": st.session_state.raw_text,
@@ -94,22 +92,28 @@ def save_state_to_url():
             "l": LANG_DICT.get(st.session_state.current_lang, "en"),
             "m": st.session_state.read_mode
         }
+        # 使用 zlib 压缩，防止 URL 过长
         compressed = zlib.compress(json.dumps(state).encode("utf-8"))
         b64 = base64.urlsafe_b64encode(compressed).decode("utf-8").rstrip("=")
+        
+        # 如果文本实在太长，超过 3000 字符的 URL，强行截断保存，保证不报错
         if len(b64) > 3000:
-            state["r"] = st.session_state.raw_text[:1000]
+            state["r"] = st.session_state.raw_text[:1000] # 退化为只存前部分
             compressed = zlib.compress(json.dumps(state).encode("utf-8"))
             b64 = base64.urlsafe_b64encode(compressed).decode("utf-8").rstrip("=")
+            
         st.query_params["state"] = b64
-    except Exception: pass
+    except Exception:
+        pass
 
 def load_state_from_url():
+    """只在页面首次加载时，从 URL 还原进度"""
     if not st.session_state["_url_loaded"]:
-        st.session_state["_url_loaded"] = True
+        st.session_state["_url_loaded"] = True # 上锁，后续 rerun 不再覆盖
         if "state" in st.query_params:
             try:
                 b64 = st.query_params["state"]
-                b64 += "=" * ((4 - len(b64) % 4) % 4)
+                b64 += "=" * ((4 - len(b64) % 4) % 4) # 补齐 Base64 padding
                 compressed = base64.urlsafe_b64decode(b64)
                 state = json.loads(zlib.decompress(compressed).decode("utf-8"))
                 
@@ -117,6 +121,7 @@ def load_state_from_url():
                 st.session_state.idx = state.get("i", 0)
                 st.session_state.read_mode = state.get("m", "listening")
                 
+                # 还原语言
                 lang_code_saved = state.get("l", "en")
                 for k, v in LANG_DICT.items():
                     if v == lang_code_saved:
@@ -129,8 +134,10 @@ def load_state_from_url():
                     if st.session_state.sentences:
                         st.session_state.idx = min(st.session_state.idx, len(st.session_state.sentences) - 1)
                         st.session_state.view = "reading"
-            except Exception: pass
+            except Exception:
+                pass
 
+# 启动时执行还原
 load_state_from_url()
 
 # ================= 模型可用性 =================
@@ -193,17 +200,9 @@ def ask_model(prompt, max_tokens=3000, temperature=0.1):
     return None, f"全部备选不可用，最后错误：{last_err}"
 
 # ================= 基础工具 =================
-def get_tts_text(text, lang_code):
-    """针对日语助词孤立发音进行修正"""
-    if lang_code == "ja" and text in ["は", "へ", "を"]:
-        if text == "は": return "わ"
-        if text == "へ": return "え"
-        if text == "を": return "お"
-    return text
-
 def make_audio(text, lang_code="en", slow=False):
     try:
-        clean_text = re.sub(r"[^\w\s'-]", "", get_tts_text(text, lang_code), flags=re.UNICODE).strip()
+        clean_text = re.sub(r"[^\w\s'-]", "", text, flags=re.UNICODE).strip()
         if not clean_text: clean_text = text
         tts = gTTS(text=clean_text, lang=lang_code, slow=slow)
         buf = io.BytesIO(); tts.write_to_fp(buf); return buf.getvalue()
@@ -503,7 +502,7 @@ elif st.session_state.view == "reading":
                             play_audio(st.session_state.word_audio, slot="word", autoplay=True); st.rerun()
 
     elif st.session_state.read_mode == "intensive":
-        # 完全依靠透明按钮组成流畅句子，彻底解决上下两段的问题
+        st.markdown(sentence_html(sent, st.session_state.get("selected_word", "")), unsafe_allow_html=True)
         with st.container(key="word_grid_intensive"):
             for i, w in enumerate(words):
                 clean = re.sub(r"[^\w'-]", "", w, flags=re.UNICODE).lower()
