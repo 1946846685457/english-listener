@@ -12,7 +12,7 @@ from gtts import gTTS
 from openai import OpenAI
 import streamlit.components.v1 as components
 
-# ================= 🌟 模型配置区（绝对未动） =================
+# ================= 🌟 模型配置区 =================
 MODEL_NAME = "Qwen/Qwen3.8-27B"
 MODEL_FALLBACKS = [
     "Qwen/Qwen3.5-397B-A17B",
@@ -37,31 +37,46 @@ div.stButton > button[kind="primary"]:hover { background-color: #1d4ed8 !importa
 .st-key-word_grid div.stButton, .st-key-word_grid div.stButton > button { width: 100% !important; min-width: 0 !important; }
 .st-key-word_grid div.stButton > button { white-space: normal; overflow-wrap: anywhere; min-height: 2.6rem; padding-left: 0.25rem; padding-right: 0.25rem; }
 
-/* 📖 精读模式：暴力穿透，彻底变成流水文本 */
+/* 📖 精读模式：绝杀！打穿手机端的 100% 限制 */
 .st-key-word_grid_intensive [data-testid="stVerticalBlock"] {
-    display: block !important; 
-    line-height: 2.2 !important;
-    font-size: 1.3rem !important;
+    display: flex !important; 
+    flex-direction: row !important; 
+    flex-wrap: wrap !important;
+    gap: 0px 4px !important; /* 控制单词之间的间距 */
+    align-items: baseline !important;
+    line-height: 2.0 !important;
 }
-/* 穿透所有包裹的 div，强制压扁成一行 */
-.st-key-word_grid_intensive [data-testid="stVerticalBlock"] > div,
+/* 强行让外层包裹盒子变成内联元素，打破宽度的限制 */
 .st-key-word_grid_intensive [data-testid="stElementContainer"] {
-    display: inline !important; 
-    margin: 0 !important; 
+    display: inline-flex !important; 
+    width: auto !important; 
+    margin: 0 !important;
     padding: 0 !important;
 }
 .st-key-word_grid_intensive div.stButton {
     display: inline-flex !important; 
     width: auto !important;
-    margin: 0 4px 0 0 !important; 
+    margin: 0 !important;
 }
+/* 彻底剥掉按钮的一切伪装 */
 .st-key-word_grid_intensive div.stButton > button {
-    background-color: transparent !important; border: none !important; box-shadow: none !important;
-    padding: 0 !important; margin: 0 !important; min-height: auto !important; 
-    font-size: 1.3rem !important; color: inherit !important; line-height: 1.9 !important; 
-    text-align: left !important; font-family: inherit !important; border-radius: 4px !important;
+    background-color: transparent !important; 
+    border: none !important; 
+    box-shadow: none !important;
+    padding: 0 2px !important; 
+    margin: 0 !important; 
+    min-height: auto !important; 
+    font-size: 1.3rem !important; 
+    color: inherit !important; 
+    line-height: 1.9 !important; 
+    text-align: left !important; 
+    border-radius: 4px !important;
+    white-space: normal !important; 
 }
-.st-key-word_grid_intensive div.stButton > button:hover { color: #2563eb !important; background-color: #e6f0ff !important; }
+.st-key-word_grid_intensive div.stButton > button:hover { 
+    color: #2563eb !important; 
+    background-color: #e6f0ff !important; 
+}
 </style>
 """, unsafe_allow_html=True)
 st.title("🎧 智能外语精听")
