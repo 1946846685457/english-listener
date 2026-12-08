@@ -37,45 +37,17 @@ div.stButton > button[kind="primary"]:hover { background-color: #1d4ed8 !importa
 .st-key-word_grid div.stButton, .st-key-word_grid div.stButton > button { width: 100% !important; min-width: 0 !important; }
 .st-key-word_grid div.stButton > button { white-space: normal; overflow-wrap: anywhere; min-height: 2.6rem; padding-left: 0.25rem; padding-right: 0.25rem; }
 
-/* 📖 精读模式：绝杀！打穿手机端的 100% 限制 */
-.st-key-word_grid_intensive [data-testid="stVerticalBlock"] {
-    display: flex !important; 
-    flex-direction: row !important; 
-    flex-wrap: wrap !important;
-    gap: 0px 4px !important; /* 控制单词之间的间距 */
-    align-items: baseline !important;
-    line-height: 2.0 !important;
-}
-/* 强行让外层包裹盒子变成内联元素，打破宽度的限制 */
-.st-key-word_grid_intensive [data-testid="stElementContainer"] {
-    display: inline-flex !important; 
-    width: auto !important; 
-    margin: 0 !important;
-    padding: 0 !important;
-}
-.st-key-word_grid_intensive div.stButton {
-    display: inline-flex !important; 
-    width: auto !important;
-    margin: 0 !important;
-}
-/* 彻底剥掉按钮的一切伪装 */
+/* 📖 精读模式：4列紧凑网格，彻底解决单列问题 */
+.st-key-word_grid_intensive [data-testid="stHorizontalBlock"] { flex-wrap: nowrap !important; gap: 0.2rem !important; }
+.st-key-word_grid_intensive [data-testid="stHorizontalBlock"] > div { flex: 1 1 0% !important; min-width: 0 !important; width: 0 !important; padding: 0 1px !important; }
+.st-key-word_grid_intensive div.stButton, .st-key-word_grid_intensive div.stButton > button { width: 100% !important; min-width: 0 !important; }
 .st-key-word_grid_intensive div.stButton > button {
-    background-color: transparent !important; 
-    border: none !important; 
-    box-shadow: none !important;
-    padding: 0 2px !important; 
-    margin: 0 !important; 
-    min-height: auto !important; 
-    font-size: 1.3rem !important; 
-    color: inherit !important; 
-    line-height: 1.9 !important; 
-    text-align: left !important; 
-    border-radius: 4px !important;
-    white-space: normal !important; 
+    background-color: transparent !important; border: 1px solid #eee !important; box-shadow: none !important;
+    padding: 0.2rem 0 !important; min-height: 2rem !important; font-size: 1.1rem !important; color: inherit !important;
+    white-space: normal; overflow-wrap: anywhere; border-radius: 6px !important;
 }
-.st-key-word_grid_intensive div.stButton > button:hover { 
-    color: #2563eb !important; 
-    background-color: #e6f0ff !important; 
+.st-key-word_grid_intensive div.stButton > button:hover {
+    background-color: #e6f0ff !important; color: #2563eb !important; border-color: #2563eb !important;
 }
 </style>
 """, unsafe_allow_html=True)
@@ -524,22 +496,28 @@ elif st.session_state.view == "reading":
                             play_audio(st.session_state.word_audio, slot="word", autoplay=True); st.rerun()
 
     elif st.session_state.read_mode == "intensive":
+        # 显示整句，下方排列词块
+        st.markdown(sentence_html(sent, st.session_state.get("selected_word", "")), unsafe_allow_html=True)
+        
+        # 使用 4 列网格，强行横排
         with st.container(key="word_grid_intensive"):
+            cols = st.columns(4)
             for i, w in enumerate(words):
                 clean = re.sub(r"[^\w'-]", "", w, flags=re.UNICODE).lower()
                 is_selected = clean == st.session_state.get("selected_word", "")
                 btn_type = "primary" if is_selected else "secondary"
-                if st.button(w, key=f"wd_int_{st.session_state.idx}_{i}", type=btn_type):
-                    if clean:
-                        st.session_state.selected_word = clean; st.session_state.current_word = clean
-                        st.session_state.word_index = i; st.session_state.word_info = ""; st.session_state.word_data = None
-                        ph = get_clean_phonetics(clean, lang_code)
-                        st.session_state.us_phonetic = clean_phonetic(ph.get("us_text"))
-                        st.session_state.uk_phonetic = clean_phonetic(ph.get("uk_text"))
-                        st.session_state.us_audio = download_audio(ph.get("us_audio"))
-                        st.session_state.uk_audio = download_audio(ph.get("uk_audio"))
-                        st.session_state.word_audio = st.session_state.us_audio or st.session_state.uk_audio or make_audio(clean, lang_code, slow=st.session_state.slow_mode)
-                        play_audio(st.session_state.word_audio, slot="word", autoplay=True); st.rerun()
+                with cols[i % 4]:
+                    if st.button(w, key=f"wd_int_{st.session_state.idx}_{i}", type=btn_type, use_container_width=True):
+                        if clean:
+                            st.session_state.selected_word = clean; st.session_state.current_word = clean
+                            st.session_state.word_index = i; st.session_state.word_info = ""; st.session_state.word_data = None
+                            ph = get_clean_phonetics(clean, lang_code)
+                            st.session_state.us_phonetic = clean_phonetic(ph.get("us_text"))
+                            st.session_state.uk_phonetic = clean_phonetic(ph.get("uk_text"))
+                            st.session_state.us_audio = download_audio(ph.get("us_audio"))
+                            st.session_state.uk_audio = download_audio(ph.get("uk_audio"))
+                            st.session_state.word_audio = st.session_state.us_audio or st.session_state.uk_audio or make_audio(clean, lang_code, slow=st.session_state.slow_mode)
+                            play_audio(st.session_state.word_audio, slot="word", autoplay=True); st.rerun()
 
     render_audio("sentence")
 
@@ -639,7 +617,6 @@ elif st.session_state.view == "detail":
     if st.session_state.word_data is None and not st.session_state.word_info:
         if client:
             with st.spinner("AI 正在结合语境分析..."):
-                # 核心修复：独立查词绝不传上下文，防止 AI 胡编“文中释义”
                 if st.session_state.last_view == "lookup" or not st.session_state.sentences:
                     context_str = f"用户独立查询了单词 '{word}'（无上下文）。请严格只输出单词本身的释义，不要提什么‘文中释义’。"
                 else:
@@ -667,7 +644,6 @@ elif st.session_state.view == "detail":
             st.markdown(f"**{'假名读音' if lang_code == 'ja' else 'IPA'}：** {pronunciation}")
         st.markdown(f"**原形：** {lemma}")
         
-        # 独立查词不显示“文中释义”
         if in_context and st.session_state.last_view != "lookup": 
             st.markdown(f"**文中释义：** {in_context}")
             
